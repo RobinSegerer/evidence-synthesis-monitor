@@ -35,7 +35,9 @@ if not slices:
     st.button('Datenerhebung starten oder fortsetzen',on_click=go_to_collection,type='primary')
     st.stop()
 cfg=dataset['config']; frame,works,quality=prepare(dataset,slices,minimum)
-if cfg.get('hospital_mapping_version')=='ch-curated-v1' and any(c!='CH' for c in cfg['countries']):
+if cfg.get('institution_universe')=='cwts-2026':
+    st.caption('CWTS Leiden 2026 · '+('konsolidierte institutionelle Einheiten' if cfg.get('hospital_mapping_version')=='cwts-2026-full-count-v1' else 'direkte Universitätsaffiliation')+' · Full Counting')
+elif cfg.get('hospital_mapping_version')=='ch-curated-v1' and any(c!='CH' for c in cfg['countries']):
     st.warning('Klinikzuordnung automatisch nur Schweiz. Internationale Vergleiche können durch uneinheitliche institutionelle Abgrenzung verzerrt sein.')
 elif 'CH' in cfg.get('countries',[]) and not cfg.get('hospital_mapping_version'):
     st.warning('Dieser ältere Datensatz wurde ohne die neue automatische Klinikzuordnung erhoben.')
@@ -123,7 +125,7 @@ with tabs[4]:
 with tabs[5]:
     st.subheader('Direkter Fachvergleich bei identischen Institutionen')
     def comparable(d):
-        keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version','hospital_mapping_version']
+        keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version','hospital_mapping_version','institution_universe','institution_source_hash']
         return d['config']['field_id']!=cfg['field_id'] and all(d['config'].get(k)==cfg.get(k) for k in keys)
     others=[d for d in datasets if comparable(d)]
     if not others: st.info('Kein weiterer Datensatz mit identischen Abfrageparametern vorhanden.')
