@@ -67,6 +67,33 @@ Dokumentation: https://developers.openalex.org/api-reference/works ; https://dev
 1. Unter https://share.streamlit.io/ mit GitHub anmelden und eine neue App anlegen.
 2. Repository `RobinSegerer/evidence-synthesis-monitor`, Branch `main`, Einstiegspunkt `app.py` auswählen. Python 3.12 verwenden.
 3. Deploy. Die Demo läuft ohne Zugangsdaten und enthält ausschliesslich künstliche Daten.
-4. Für reale Daten später einen separaten Supabase/PostgreSQL-Datenspeicher einrichten. Die Datenbank-Verbindungs-URL (`ESM_DATABASE_URL`) nur als serverseitiges Secret hinterlegen; niemals in GitHub committen. Der OpenAlex-Abruf erfolgt separat über `collect.py` und nicht durch öffentliche Dashboard-Besucher.
+4. Für reale Daten später einen separaten Supabase/PostgreSQL-Datenspeicher einrichten. Die Datenbank-Verbindungs-URL (`ESM_DATABASE_URL`) nur als serverseitiges Secret hinterlegen; niemals in GitHub committen. Der OpenAlex-Abruf kann über `collect.py` oder über den geschützten Administrationsbereich erfolgen. Öffentliche Dashboard-Besucher können keine Abfragen starten.
 
 Lokales SQLite ist auf Streamlit Community Cloud nicht als dauerhafter Datenspeicher geeignet. Eine öffentlich erreichbare App darf nur Daten anzeigen, die auch öffentlich zugänglich sein sollen. Die beiden bestehenden Supabase-Projekte bleiben unberührt.
+
+
+## Datenerhebung über die Online-App (Admin)
+
+Im Streamlit-Dashboard die App-Einstellungen → Secrets öffnen und die folgenden Root-Level-Einträge ergänzen. Platzhalter ersetzen; keine echten Zugangsdaten ins Repository oder in den Chat kopieren:
+
+```toml
+OPENALEX_API_KEY = "DEIN_NEUER_OPENALEX_KEY"
+ESM_ADMIN_PASSWORD = "DEIN_LANGES_ADMIN_PASSWORT"
+# Für persistente, grössere Analysen später ergänzen:
+# ESM_DATABASE_URL = "postgresql://..."
+```
+
+Ein zufälliges, einzigartiges Passwort mit mindestens 20 Zeichen verwenden; z. B. im Passwortmanager erzeugen. Der Adminbereich ist ohne ein konfiguriertes Passwort deaktiviert. Die Anmeldung gilt 30 Minuten pro Browsersitzung, Passwortänderung entzieht alten Sitzungen die Berechtigung. Die Zahl fehlerhafter Anmeldungen ist pro Serverprozess begrenzt. Für Mehrbenutzerbetrieb bzw. sensible Daten zusätzlich die Zugangsverwaltung des Hosters oder eine zentrale Authentifizierung nutzen. Der Adminschutz gilt für Abrufe, nicht für die öffentliche Analyseansicht.
+
+1. Im Seitenmenü Datenerhebung (Admin) auswählen, anmelden.
+2. Für einen ersten technischen Pilot Psychologie (32) oder Medizin (27), CH, 2024–2025, Pilot aktiv wählen. Weitere Fields können aus dem OpenAlex-Katalog geladen werden.
+3. Institutionsabruf bestätigen, Datensatz vorbereiten. Konfiguration und Institutionenliste werden gespeichert.
+4. Datensatz wählen, HTTP-Request- und Zeitbudget einstellen, Kostenhinweis bestätigen und Nächste Etappe abrufen. Standard: 3 Institution-Jahr-Zellen, max. 100 HTTP-Anfragen, ca. 120 Sekunden. Grössere Zellen können ein höheres Budget benötigen.
+5. Bei einer erneuten Etappe werden vollständig gespeicherte Zellen übersprungen. Abgebrochene Zellen werden komplett wiederholt. Keine Hintergrundaufgabe; die Etappe läuft nur während der aktuellen Streamlit-Ausführung. Zeitbudget ist näherungsweise (Netzwerk-/Datenbanklaufzeit kann es überschreiten). Request-Limit ist kein Geldlimit; API-Budget separat im OpenAlex-Konto kontrollieren. Gemeldete API-Kosten sind nur ein Teilbetrag, falls Antworten keine Kostenmetadaten enthalten.
+6. Unter Analyse die Demodaten deaktivieren und den Datensatz auswählen. Der explorative Modus erlaubt unvollständige Regionen, aber nur vollständig erfasste Institutionen. Pilotdaten sind nicht repräsentativ.
+
+Ohne ESM_DATABASE_URL ist nur ein Pilotabruf mit ausdrücklicher Bestätigung erlaubt. Die SQLite-Datei auf Community Cloud kann bei Reboot, Deployment oder Serverwechsel verloren gehen. Nicht-Pilotdatensätze setzen in der Online-Oberfläche eine konfigurierte PostgreSQL-Verbindung voraus. Für die Vollerhebung ein separates Supabase-Projekt verwenden. Ein bestehender SQLite-Pilot wird nicht automatisch in PostgreSQL übertragen.
+
+Der Administrationsbereich nutzt dieselbe Datensatzkonfiguration wie die CLI. Ein Prozess-Lock verhindert parallele Abrufe in einem Streamlit-Serverprozess, nicht über mehrere Serverinstanzen oder parallel gestartete CLI-Prozesse hinweg. Kein automatischer Abruf beim Aufruf der Seite. Der öffentliche Zugriff auf das Dashboard erlaubt auch das Lesen der darin bereitgestellten bibliometrischen Metadaten; bei Bedarf die App im Hosting-Dienst privat schalten.
+
+Der neue Admin-Code und die Integration wurden ins Repository übernommen. Browser-, Hosting- und Live-API-Tests sowie ein Test der echten PostgreSQL-Verbindung sind noch erforderlich.
