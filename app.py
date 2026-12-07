@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from storage import Store
 from analysis import prepare,aggregate,normalized,fit_nb,LABELS,METRICS
 from admin_ui import render_admin, secret
+from affiliations import FOCUS, focus_label
 st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
 st.title('Evidence Synthesis Monitor')
 st.caption('Bibliometrisches Benchmarking · OpenAlex')
@@ -34,6 +35,10 @@ if not slices:
     st.button('Datenerhebung starten oder fortsetzen',on_click=go_to_collection,type='primary')
     st.stop()
 cfg=dataset['config']; frame,works,quality=prepare(dataset,slices,minimum)
+if cfg.get('hospital_mapping_version')=='ch-curated-v1' and any(c!='CH' for c in cfg['countries']):
+    st.warning('Klinikzuordnung automatisch nur Schweiz. Internationale Vergleiche können durch uneinheitliche institutionelle Abgrenzung verzerrt sein.')
+elif 'CH' in cfg.get('countries',[]) and not cfg.get('hospital_mapping_version'):
+    st.warning('Dieser ältere Datensatz wurde ohne die neue automatische Klinikzuordnung erhoben.')
 st.caption(f"Field {cfg['field_id']} · {cfg['start']}–{cfg['end']} · Sprache: {cfg['language']} · Snapshot: {cfg['snapshot']}")
 if cfg.get('pilot'): st.warning('Pilotdatensatz – kein repräsentativer regionaler Benchmark.')
 if quality['missing']:
@@ -44,7 +49,24 @@ if quality['missing']:
 if frame.empty: st.info('Keine vollständig erhobenen Institutionen über dem Mindestwert.'); st.stop()
 a=normalized(frame); years=aggregate(frame,['year']); countries=sorted(a.country.dropna().unique()); chosen=st.sidebar.multiselect('Angezeigte Länder (Referenz bleibt unverändert)',countries,default=countries); visible=a[a.country.isin(chosen)]
 if visible.empty: st.stop()
-options=visible.sort_values('name').institution.tolist(); labels=dict(zip(a.institution,a.name)); default=[i for i in options if a.loc[a.institution==i,'country'].iloc[0]=='CH'][:8] or options[:5]; selected=st.sidebar.multiselect('Institutionen für Detailplots',options,default=default,format_func=labels.get)
+options=visible.sort_values('name').institution.tolist(); labels=dict(zip(a.institution,a.name))
+focus_ids=[i for i in FOCUS if i in options]
+default=focus_ids or [i for i in options if a.loc[a.institution==i,'country'].iloc[0]=='CH'][:8] or options[:5]
+selected=st.sidebar.multiselect('Weitere Institutionen für Detailplots',options,default=default,format_func=labels.get,key='esm_detail_'+id)
+selected=list(dict.fromkeys(focus_ids+selected))
+visible=visible.copy(); visible['focus_label']=visible.institution.map(focus_label)
+if 'CH' in chosen:
+    missing=[name for i,name in FOCUS.items() if i not in options]
+    if missing: st.info('Fokusinstitutionen derzeit nicht in der Analyse (unvollständig, unter Mindestschwelle oder nicht im Datensatz): '+', '.join(missing))
+def label_focus(fig, data, x, y):
+    positions={'Basel':(-38,-28),'Bern':(38,-28),'Zürich':(38,30)}
+    for _,r in data.iterrows():
+        label=focus_label(r['institution'])
+        if label and pd.notna(r[x]) and pd.notna(r[y]):
+            ax,ay=positions[label]
+            fig.add_annotation(x=float(r[x]),y=float(r[y]),text='<b>'+label+'</b>',showarrow=True,arrowhead=0,ax=ax,ay=ay,bgcolor='rgba(255,255,255,0.9)',font=dict(color='#182c49',size=13))
+    return fig
+
 st.caption(f"Referenz: {len(a)} vollständig erfasste Institutionen. Full Counting; eine Kooperation zählt für jede beteiligte Institution.")
 c1,c2,c3,c4=st.columns(4)
 c1.metric('Institutionen',len(visible)); c2.metric('Publikationszuordnungen',f'{visible.n.sum():,}'); c3.metric('SR-Label',f'{100*visible.sr.sum()/visible.n.sum():.2f}%'); c4.metric('MA-Label',f'{100*visible.ma.sum()/visible.n.sum():.2f}%')
@@ -55,7 +77,8 @@ with tabs[0]:
     z=visible[visible.institution.isin(selected)] if selected else visible
     cols=['sr_only','both','ma_only','other']; long=z.melt(id_vars=['name','n'],value_vars=cols,var_name='category',value_name='count'); long['share']=100*long['count']/long.n; long['category']=long.category.map(LABELS)
     st.plotly_chart(px.bar(long,x='share',y='name',color='category',orientation='h',labels={'share':'Pro 100 Publikationen','name':'Institution','category':'Titelkategorie'},hover_data=['count'],category_orders={'category':[LABELS[m] for m in cols]}),use_container_width=True)
-    st.plotly_chart(px.scatter(visible,x='sr_pct',y='ma_pct',color='country',size='n',hover_name='name',hover_data=['both','sr_only','ma_only'],labels={'sr_pct':'Systematic Reviews pro 100 Publikationen','ma_pct':'Meta-Analysen pro 100 Publikationen'}).add_shape(type='line',x0=0,y0=0,x1=max(visible.sr_pct.max(),visible.ma_pct.max()),y1=max(visible.sr_pct.max(),visible.ma_pct.max()),line=dict(dash='dash',color='gray')),use_container_width=True)
+    srma_fig=px.scatter(visible,x='sr_pct',y='ma_pct',color='country',size='n',hover_name='name',hover_data=['both','sr_only','ma_only'],labels={'sr_pct':'Systematic Reviews pro 100 Publikationen','ma_pct':'Meta-Analysen pro 100 Publikationen'}).add_shape(type='line',x0=0,y0=0,x1=max(visible.sr_pct.max(),visible.ma_pct.max()),y1=max(visible.sr_pct.max(),visible.ma_pct.max()),line=dict(dash='dash',color='gray'))
+    st.plotly_chart(label_focus(srma_fig,visible,'sr_pct','ma_pct'),use_container_width=True)
     st.subheader('Feld- und jahresbereinigte Diskrepanz')
     choice=st.radio('Diskrepanzmass',['adjusted_gap_pp','norm_gap','ma_minus_sr_pp'],format_func={'adjusted_gap_pp':'Beobachtete minus erwartete MA–SR-Differenz (Prozentpunkte)','norm_gap':'O/E(MA) minus O/E(SR)','ma_minus_sr_pp':'Unbereinigte MA–SR-Differenz (Prozentpunkte)'}.get,horizontal=False)
     zz=z.sort_values(choice); st.plotly_chart(px.bar(zz,x=choice,y='name',color='country',orientation='h',hover_data=['sr','ma','exp_sr','exp_ma','oe_sr','oe_ma']).add_vline(x=0,line_dash='dash'),use_container_width=True)
@@ -65,7 +88,7 @@ with tabs[0]:
 with tabs[1]:
     metric=st.selectbox('Zielgrösse',METRICS,format_func=LABELS.get)
     try:
-        scores,curve,stats=fit_nb(a,metric); ss=scores[scores.country.isin(chosen)].copy(); ss['label']=np.where(ss.institution.isin(selected),ss.name,'')
+        scores,curve,stats=fit_nb(a,metric); ss=scores[scores.country.isin(chosen)].copy(); ss['label']=np.where(ss.institution.isin(selected),ss.name,''); ss.loc[ss.institution.isin(FOCUS),'label']=ss.loc[ss.institution.isin(FOCUS),'institution'].map(FOCUS)
         fig=go.Figure(); fig.add_trace(go.Scatter(x=curve.n,y=curve.pi_low,line=dict(dash='dash',color='gray'),name='95%-Vorhersagegrenzen')); fig.add_trace(go.Scatter(x=curve.n,y=curve.pi_high,line=dict(dash='dash',color='gray'),showlegend=False)); fig.add_trace(go.Scatter(x=curve.n,y=curve.ci_low,line=dict(width=0),showlegend=False)); fig.add_trace(go.Scatter(x=curve.n,y=curve.ci_high,fill='tonexty',line=dict(width=0),name='95%-KI Erwartung')); fig.add_trace(go.Scatter(x=curve.n,y=curve.expected,line=dict(color='black'),name='NB2-Erwartung'))
         for country,g in ss.groupby('country'):
             fig.add_trace(go.Scatter(x=g.n,y=g[metric],mode='markers+text',text=g.label,textposition='top center',name=country,customdata=g[['name','oe','mid_quantile']],hovertemplate='%{customdata[0]}<br>Publikationen %{x}<br>Reviews %{y}<br>O/E %{customdata[1]:.2f}<br>Quantilscore %{customdata[2]:.2f}<extra></extra>'))
@@ -100,7 +123,7 @@ with tabs[4]:
 with tabs[5]:
     st.subheader('Direkter Fachvergleich bei identischen Institutionen')
     def comparable(d):
-        keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version']
+        keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version','hospital_mapping_version']
         return d['config']['field_id']!=cfg['field_id'] and all(d['config'].get(k)==cfg.get(k) for k in keys)
     others=[d for d in datasets if comparable(d)]
     if not others: st.info('Kein weiterer Datensatz mit identischen Abfrageparametern vorhanden.')
@@ -115,7 +138,7 @@ with tabs[5]:
                 aa=normalized(frame[frame.institution.isin(common)]); bb=normalized(otherframe[otherframe.institution.isin(common)])
                 aa['field']='Field '+str(cfg['field_id']); bb['field']='Field '+str(otherds['config']['field_id']); both=pd.concat([aa,bb]); pooled=aggregate(both,['field']); st.dataframe(pooled[['field','n','sr','ma','both','sr_pct','ma_pct','ma_minus_sr_pp','sr_among_ma_pct']].round(3),hide_index=True)
                 metric3=st.selectbox('Fachvergleich-Indikator',['sr_pct','ma_pct','ma_minus_sr_pp','adjusted_gap_pp','oe_sr','oe_ma','sr_among_ma_pct']); compare=aa[['institution','name','country',metric3]].merge(bb[['institution',metric3]],on='institution',suffixes=('_a','_b')); compare=compare[compare.country.isin(chosen)]
-                st.plotly_chart(px.scatter(compare,x=metric3+'_a',y=metric3+'_b',hover_name='name',color='country',labels={metric3+'_a':aa.field.iloc[0],metric3+'_b':bb.field.iloc[0]}),use_container_width=True)
+                st.plotly_chart(px.scatter(compare,x=metric3+'_a',y=metric3+'_b',hover_name='name',color='country',text=compare.institution.map(focus_label),labels={metric3+'_a':aa.field.iloc[0],metric3+'_b':bb.field.iloc[0]}).update_traces(textposition='top center'),use_container_width=True)
                 st.caption(f'{len(common)} gemeinsame Institutionen, Referenzen je Fach neu berechnet. Unterschiedliche Fachgrössen und Kooperationsprofile bleiben relevant.')
                 st.download_button('Fachvergleich CSV',compare.to_csv(index=False).encode('utf-8-sig'),file_name='field_comparison.csv')
 with tabs[6]:
