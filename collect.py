@@ -4,6 +4,7 @@ from pathlib import Path
 import requests
 from storage import Store,ROOT
 from taxonomy import TERMS,CORE,SEARCH_TERMS,VERSION,EXCLUDE
+from affiliations import FOCUS, combine_mappings
 COUNTRIES='AT BE CH CZ DE FR HU IE LI LU MC NL PL SK SI GB'.split()
 
 def sid(x): return str(x or '').rstrip('/').split('/')[-1]
@@ -107,6 +108,7 @@ def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot
     if not isinstance(extra,dict) or any(not valid_id(k) or not isinstance(v,list) or len(v)>49 or not all(valid_id(i) for i in v) for k,v in extra.items()):
         raise ValueError('Klinikzuordnung muss ein JSON-Objekt mit OpenAlex-Institutionen-IDs sein (max. 49 zusätzliche IDs je Hochschule).')
     if not all(valid_id(i) for i in [*include,*exclude]): raise ValueError('Ungültige Institutionen-ID.')
+    combine_mappings({},extra)
     search=sorted(set(SEARCH_TERMS+['review','meta-analysis','meta analyses','meta-analysis','metaanalyse']))
     return dict(field_id=int(field),start=int(start),end=int(end),countries=sorted(set(countries)),language=language,min_all_works=int(min_all_works),pilot=int(pilot),extra_affiliations={k:sorted(set(v)) for k,v in extra.items()},include=sorted(set(include)),exclude=sorted(set(exclude)),snapshot=str(snapshot),taxonomy_version=VERSION,search_terms=search,filter_version=1)
 
@@ -114,8 +116,10 @@ def get_or_create_dataset(store,api,cfg):
     ident=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()[:16]
     existing=next((d for d in store.datasets() if d['id']==ident),None)
     if existing: return existing
-    inst=institutions(api,cfg['countries'],cfg['min_all_works'],cfg['include'],cfg['exclude'])
-    if cfg['pilot']: inst=inst[:cfg['pilot']]
+    children={i for ids in cfg['extra_affiliations'].values() for i in ids}
+    inst=institutions(api,cfg['countries'],cfg['min_all_works'],cfg['include'],sorted(set(cfg['exclude'])|children))
+    if cfg['pilot']:
+        inst=sorted(inst,key=lambda i:(i['id'] not in FOCUS,i['id']))[:cfg['pilot']]
     if not inst: raise RuntimeError('Keine Institutionen gefunden.')
     store.put_dataset(ident,cfg,inst)
     return next(d for d in store.datasets() if d['id']==ident)
