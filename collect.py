@@ -7,28 +7,45 @@ from taxonomy import TERMS,CORE,SEARCH_TERMS,VERSION,EXCLUDE
 COUNTRIES='AT BE CH CZ DE FR HU IE LI LU MC NL PL SK SI GB'.split()
 
 def sid(x): return str(x or '').rstrip('/').split('/')[-1]
+class CollectionLimit(RuntimeError):
+    """A safe stopping point; unfinished institution-year cells must not be stored."""
+
 class API:
-    def __init__(self,limit=1000,pause=.25):
-        self.key=os.getenv('OPENALEX_API_KEY',''); self.limit=limit; self.pause=pause; self.calls=0
-        if not self.key: raise RuntimeError('OPENALEX_API_KEY in .env setzen.')
+    def __init__(self,limit=1000,pause=.25,key=None,max_seconds=None):
+        self.key=key if key is not None else os.getenv('OPENALEX_API_KEY','')
+        self.limit=int(limit); self.pause=pause; self.calls=0; self.cost_usd=0.; self.cost_reported=0
+        self.deadline=time.monotonic()+max_seconds if max_seconds is not None else None
+        if not self.key: raise RuntimeError('OPENALEX_API_KEY fehlt.')
         self.session=requests.Session(); self.last=0
+    def remaining(self):
+        return self.deadline-time.monotonic() if self.deadline is not None else float('inf')
+    def wait(self,seconds):
+        if seconds>=self.remaining(): raise CollectionLimit('Zeitlimit erreicht. Abgeschlossene Zellen bleiben gespeichert.')
+        time.sleep(max(0,seconds))
     def get(self,endpoint,params):
         for attempt in range(6):
-            if self.calls>=self.limit: raise RuntimeError('Request-Budget erreicht. Erneut starten; abgeschlossene Zellen bleiben gespeichert.')
-            time.sleep(max(0,self.pause-(time.monotonic()-self.last))); self.calls+=1
-            try: r=self.session.get('https://api.openalex.org/'+endpoint,params={**params,'api_key':self.key},timeout=90)
+            if self.calls>=self.limit: raise CollectionLimit('Request-Limit erreicht. Abgeschlossene Zellen bleiben gespeichert.')
+            if self.remaining()<=1: raise CollectionLimit('Zeitlimit erreicht. Abgeschlossene Zellen bleiben gespeichert.')
+            self.wait(max(0,self.pause-(time.monotonic()-self.last)))
+            self.calls+=1
+            try:
+                r=self.session.get('https://api.openalex.org/'+endpoint,params={**params,'api_key':self.key},timeout=max(1,min(90,self.remaining())))
             except requests.RequestException:
+                self.last=time.monotonic()
                 if attempt==5: raise RuntimeError('OpenAlex Netzwerkfehler') from None
-                time.sleep(2**attempt); continue
+                self.wait(2**attempt); continue
             self.last=time.monotonic()
             if r.status_code==429 or r.status_code>=500:
                 try: delay=float(r.headers.get('Retry-After',2**attempt))
                 except ValueError: delay=2**attempt
-                if delay>90: raise RuntimeError('API-Limit; später fortsetzen.')
-                time.sleep(max(delay,2**attempt)); continue
+                if delay>90: raise CollectionLimit('API-Limit; später fortsetzen.')
+                self.wait(max(delay,2**attempt)); continue
             if not r.ok: raise RuntimeError(f'OpenAlex HTTP {r.status_code}; Endpoint {endpoint}. Filter/Key/Budget prüfen.')
             d=r.json()
             if d.get('timed_out') or d.get('meta',{}).get('timed_out'): raise RuntimeError('OpenAlex meldet Timeout; keine Speicherung.')
+            cost=d.get('meta',{}).get('cost_usd')
+            if isinstance(cost,(int,float)) and cost>=0:
+                self.cost_usd+=cost; self.cost_reported+=1
             return d
         raise RuntimeError('API-Retries erschöpft.')
     def pages(self,endpoint,params):
@@ -80,6 +97,34 @@ def get_slice(api,cfg,iid,year):
     if any(w['subfield'] not in sub for w in byid.values()): raise RuntimeError('Kandidat ohne passende Subfield-Gruppe.')
     return dict(n=n,subfields=sub,works=list(byid.values()))
 
+def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot=0,extra=None,include=None,exclude=None,snapshot='v1'):
+    if not 1900<=int(start)<=int(end)<=2100: raise ValueError('Ungültige Jahre')
+    if not countries or any(not re.fullmatch(r'[A-Z]{2}',x) for x in countries): raise ValueError('Ungültige Ländercodes')
+    if language not in ('en','all'): raise ValueError('Sprache muss en oder all sein.')
+    if int(field)<1 or int(min_all_works)<1 or int(pilot)<0: raise ValueError('Ungültige Konfiguration')
+    extra=extra or {}; include=include or []; exclude=exclude or []
+    valid_id=lambda i: isinstance(i,str) and bool(re.fullmatch(r'I\d+',i))
+    if not isinstance(extra,dict) or any(not valid_id(k) or not isinstance(v,list) or len(v)>49 or not all(valid_id(i) for i in v) for k,v in extra.items()):
+        raise ValueError('Klinikzuordnung muss ein JSON-Objekt mit OpenAlex-Institutionen-IDs sein (max. 49 zusätzliche IDs je Hochschule).')
+    if not all(valid_id(i) for i in [*include,*exclude]): raise ValueError('Ungültige Institutionen-ID.')
+    search=sorted(set(SEARCH_TERMS+['review','meta-analysis','meta analyses','meta-analysis','metaanalyse']))
+    return dict(field_id=int(field),start=int(start),end=int(end),countries=sorted(set(countries)),language=language,min_all_works=int(min_all_works),pilot=int(pilot),extra_affiliations={k:sorted(set(v)) for k,v in extra.items()},include=sorted(set(include)),exclude=sorted(set(exclude)),snapshot=str(snapshot),taxonomy_version=VERSION,search_terms=search,filter_version=1)
+
+def get_or_create_dataset(store,api,cfg):
+    ident=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()[:16]
+    existing=next((d for d in store.datasets() if d['id']==ident),None)
+    if existing: return existing
+    inst=institutions(api,cfg['countries'],cfg['min_all_works'],cfg['include'],cfg['exclude'])
+    if cfg['pilot']: inst=inst[:cfg['pilot']]
+    if not inst: raise RuntimeError('Keine Institutionen gefunden.')
+    store.put_dataset(ident,cfg,inst)
+    return next(d for d in store.datasets() if d['id']==ident)
+
+def pending_cells(store,dataset):
+    cfg=dataset['config']; done=store.done(dataset['id'])
+    # Year-major order within each institution preserves a completely usable institution first.
+    return [(i,y) for i in dataset['institutions'] for y in range(cfg['start'],cfg['end']+1) if (i['id'],y) not in done]
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--list-fields',action='store_true'); p.add_argument('--field',type=int,default=32); p.add_argument('--start',type=int,default=2015); p.add_argument('--end',type=int,default=2025); p.add_argument('--countries',nargs='+',default=COUNTRIES); p.add_argument('--language',default='en'); p.add_argument('--min-all-works',type=int,default=5000); p.add_argument('--pilot',type=int,default=0); p.add_argument('--max-requests',type=int,default=1000); p.add_argument('--affiliations',type=Path); p.add_argument('--include',nargs='*',default=[]); p.add_argument('--exclude',nargs='*',default=[]); p.add_argument('--snapshot',default='v1'); p.add_argument('--resume'); a=p.parse_args()
     api=API(a.max_requests)
@@ -92,18 +137,10 @@ def main():
         if not d: raise RuntimeError('Dataset nicht gefunden.')
         cfg,inst,id=d['config'],d['institutions'],d['id']
     else:
-        if not 1900<=a.start<=a.end<=2100: p.error('Ungültige Jahre')
         extra=json.loads(a.affiliations.read_text()) if a.affiliations else {}
-        search=sorted(set(SEARCH_TERMS+['review','meta-analysis','meta analyses','meta-analysis','metaanalyse']))
-        cfg=dict(field_id=a.field,start=a.start,end=a.end,countries=sorted(set(a.countries)),language=a.language,min_all_works=a.min_all_works,pilot=a.pilot,extra_affiliations=extra,include=sorted(a.include),exclude=sorted(a.exclude),snapshot=a.snapshot,taxonomy_version=VERSION,search_terms=search,filter_version=1)
-        id=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()[:16]
-        existing=next((d for d in store.datasets() if d['id']==id),None)
-        if existing: inst=existing['institutions']
-        else:
-            inst=institutions(api,cfg['countries'],a.min_all_works,a.include,a.exclude)
-            if a.pilot: inst=inst[:a.pilot]
-            if not inst: raise RuntimeError('Keine Institutionen gefunden.')
-            store.put_dataset(id,cfg,inst)
+        cfg=make_config(a.field,a.start,a.end,a.countries,a.language,a.min_all_works,a.pilot,extra,a.include,a.exclude,a.snapshot)
+        d=get_or_create_dataset(store,api,cfg)
+        inst,id=d['institutions'],d['id']
     print('Dataset',id,flush=True); done=store.done(id); total=len(inst)*(cfg['end']-cfg['start']+1)
     for i in inst:
         for y in range(cfg['start'],cfg['end']+1):
