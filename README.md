@@ -15,7 +15,7 @@ cp .env.example .env
 streamlit run app.py
 ```
 
-Windows: Aktivierung `.venv\Scripts\activate`, statt `cp` den Explorer oder `copy .env.example .env` nutzen. Die Demo startet mit künstlichen Daten; zum Anzeigen realer Daten Demo in der Seitenleiste deaktivieren. Standardmässig nur lokal verwenden (bei Bedarf `streamlit run app.py --server.address localhost`).
+Windows: Aktivierung `.venv\Scripts\activate`, statt `cp` den Explorer oder `copy .env.example .env` nutzen. Die App startet in der geschützten Datenerhebung; die Analyse zeigt ausschliesslich gespeicherte OpenAlex-Daten. Standardmässig nur lokal verwenden (bei Bedarf `streamlit run app.py --server.address localhost`).
 
 ## 2. OpenAlex-Abruf
 
@@ -66,7 +66,7 @@ Dokumentation: https://developers.openalex.org/api-reference/works ; https://dev
 
 1. Unter https://share.streamlit.io/ mit GitHub anmelden und eine neue App anlegen.
 2. Repository `RobinSegerer/evidence-synthesis-monitor`, Branch `main`, Einstiegspunkt `app.py` auswählen. Python 3.12 verwenden.
-3. Deploy. Die Demo läuft ohne Zugangsdaten und enthält ausschliesslich künstliche Daten.
+3. Deploy. Die App zeigt ohne erhobene Daten keine fiktiven Institutionen; für Datenerhebung sind Admin-Passwort und OpenAlex-Key erforderlich.
 4. Für reale Daten den vorbereiteten Supabase/PostgreSQL-Datenspeicher verbinden. Die Datenbank-Verbindungs-URL (`ESM_DATABASE_URL`) nur als serverseitiges Secret hinterlegen; niemals in GitHub committen. Der OpenAlex-Abruf kann über `collect.py` oder über den geschützten Administrationsbereich erfolgen. Öffentliche Dashboard-Besucher können keine Abfragen starten.
 
 Lokales SQLite ist auf Streamlit Community Cloud nicht als dauerhafter Datenspeicher geeignet. Eine öffentlich erreichbare App darf nur Daten anzeigen, die auch öffentlich zugänglich sein sollen. FLAPS bleibt unberührt; im bisherigen Würfelprojekt werden alte Tabellen erhalten und ESM separat gespeichert.
@@ -90,7 +90,7 @@ Ein zufälliges, einzigartiges Passwort mit mindestens 20 Zeichen verwenden; z. 
 3. Institutionsabruf bestätigen, Datensatz vorbereiten. Konfiguration und Institutionenliste werden gespeichert.
 4. Datensatz wählen, HTTP-Request- und Zeitbudget einstellen, Kostenhinweis bestätigen und Nächste Etappe abrufen. Standard: 3 Institution-Jahr-Zellen, max. 100 HTTP-Anfragen, ca. 120 Sekunden. Grössere Zellen können ein höheres Budget benötigen.
 5. Bei einer erneuten Etappe werden vollständig gespeicherte Zellen übersprungen. Abgebrochene Zellen werden komplett wiederholt. Keine Hintergrundaufgabe; die Etappe läuft nur während der aktuellen Streamlit-Ausführung. Zeitbudget ist näherungsweise (Netzwerk-/Datenbanklaufzeit kann es überschreiten). Request-Limit ist kein Geldlimit; API-Budget separat im OpenAlex-Konto kontrollieren. Gemeldete API-Kosten sind nur ein Teilbetrag, falls Antworten keine Kostenmetadaten enthalten.
-6. Unter Analyse die Demodaten deaktivieren und den Datensatz auswählen. Der explorative Modus erlaubt unvollständige Regionen, aber nur vollständig erfasste Institutionen. Pilotdaten sind nicht repräsentativ.
+6. Unter Analyse den Datensatz auswählen. Der explorative Modus erlaubt unvollständige Regionen, aber nur vollständig erfasste Institutionen. Pilotdaten sind nicht repräsentativ.
 
 Ohne ESM_DATABASE_URL ist nur ein Pilotabruf mit ausdrücklicher Bestätigung erlaubt. Die SQLite-Datei auf Community Cloud kann bei Reboot, Deployment oder Serverwechsel verloren gehen. Nicht-Pilotdatensätze setzen in der Online-Oberfläche eine konfigurierte PostgreSQL-Verbindung voraus. Für die Vollerhebung die vorbereitete Supabase-Datenbank mit der eingeschränkten Rolle verwenden. Ein bestehender SQLite-Pilot wird nicht automatisch in PostgreSQL übertragen.
 
