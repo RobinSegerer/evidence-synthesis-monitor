@@ -18,15 +18,13 @@ class Store:
         self.prefix='esm_private.' if self.pg else ''
         with self.connect() as c:
             if self.pg:
-                c.execute('CREATE SCHEMA IF NOT EXISTS esm_private')
-                c.execute('REVOKE ALL ON SCHEMA esm_private FROM PUBLIC')
-            c.execute(f'CREATE TABLE IF NOT EXISTS {self.prefix}datasets (id TEXT PRIMARY KEY, config TEXT NOT NULL, institutions TEXT NOT NULL, created TEXT NOT NULL)')
-            c.execute(f'CREATE TABLE IF NOT EXISTS {self.prefix}slices (dataset TEXT NOT NULL, institution TEXT NOT NULL, year INTEGER NOT NULL, payload TEXT NOT NULL, fetched TEXT NOT NULL, PRIMARY KEY(dataset,institution,year))')
-            if self.pg:
-                for role in ('anon','authenticated'):
-                    if c.execute('SELECT 1 FROM pg_roles WHERE rolname=%s',(role,)).fetchone():
-                        c.execute(f'REVOKE ALL ON SCHEMA esm_private FROM {role}')
-                        c.execute(f'REVOKE ALL ON ALL TABLES IN SCHEMA esm_private FROM {role}')
+                # Cloud schema is pre-provisioned by the DB administrator.
+                # The runtime role needs no DDL or access to other app tables.
+                c.execute('SELECT id FROM esm_private.datasets LIMIT 0')
+                c.execute('SELECT dataset FROM esm_private.slices LIMIT 0')
+            else:
+                c.execute('CREATE TABLE IF NOT EXISTS datasets (id TEXT PRIMARY KEY, config TEXT NOT NULL, institutions TEXT NOT NULL, created TEXT NOT NULL)')
+                c.execute('CREATE TABLE IF NOT EXISTS slices (dataset TEXT NOT NULL, institution TEXT NOT NULL, year INTEGER NOT NULL, payload TEXT NOT NULL, fetched TEXT NOT NULL, PRIMARY KEY(dataset,institution,year))')
     @contextmanager
     def connect(self):
         if self.pg:
