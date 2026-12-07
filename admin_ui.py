@@ -61,16 +61,18 @@ def render_admin():
     if not key:
         st.warning('OPENALEX_API_KEY fehlt in den Secrets. Kein Abruf möglich.')
     if not dsn:
-        st.warning('SQLite auf dem App-Server: nur für Pilotversuche. Bei Reboot, Neu-Deployment oder Serverwechsel können Daten verloren gehen. Für umfangreiche Analysen zuerst ESM_DATABASE_URL eines separaten Supabase-Projekts hinterlegen.')
+        st.warning('SQLite auf dem App-Server: nur für Pilotversuche. Bei Reboot, Neu-Deployment oder Serverwechsel können Daten verloren gehen. Für umfangreiche Analysen zuerst ESM_DATABASE_URL des vorbereiteten ESM-Datenbankbereichs hinterlegen.')
         allow_sqlite=st.checkbox('Ich möchte den temporären SQLite-Speicher für einen Test verwenden.',key='esm_temp_ok')
     else:
-        st.caption('Konfigurierte PostgreSQL-Verbindung; keine automatische Verbindung zu FLAPS oder Verbesserungswürfel.')
+        st.caption('Supabase: privater ESM-Datenbankbereich konfiguriert.')
         allow_sqlite=True
     try:
         store=Store(dsn=dsn)
     except Exception:
         st.error('Datenbankverbindung oder Tabelleninitialisierung fehlgeschlagen. Verbindung und Berechtigungen prüfen.')
         return
+    if dsn:
+        st.success('Verbindung zur ESM-Datenbank erfolgreich.')
     enabled=bool(key and allow_sqlite)
     st.subheader('1. Datensatz vorbereiten')
     if st.button('Weitere OpenAlex-Fachgebiete laden',disabled=not enabled):
@@ -93,7 +95,7 @@ def render_admin():
         end=c2.number_input('Endjahr',min_value=1900,max_value=2100,value=2025,step=1)
         countries=st.multiselect('Länder der Vergleichsregion',COUNTRIES,default=['CH'],format_func=lambda c:COUNTRY_NAMES[c])
         language=st.radio('Publikationssprache',['en','all'],format_func=lambda v:'Englisch in Zähler und Nenner' if v=='en' else 'Alle Sprachen (explorativ; Titelklassifikation nicht vollständig mehrsprachig)')
-        pilot=st.checkbox('Pilot (erste 3 Institutionen nach OpenAlex-ID)',value=True)
+        pilot=st.checkbox('Kurzer Testabruf (3 reale Institutionen aus OpenAlex)',value=True)
         min_works=st.number_input('Institutionsweiter historischer Vorfilter',min_value=1,value=5000,step=1000)
         snapshot=st.text_input('Snapshot / Versionsname',value='v1',max_chars=60)
         with st.expander('Optionale manuelle Institutions- und Klinikzuordnung'):
@@ -143,10 +145,10 @@ def render_admin():
         st.json(cfg)
     bar=st.progress(done/total if total else 0,text=f'{done}/{total} Institution-Jahr-Zellen vollständig gespeichert')
     if not pending:
-        st.success('Datenerhebung vollständig. Im Menü Analyse die Demodaten deaktivieren und diesen Datensatz wählen.')
+        st.success('Datenerhebung vollständig. Im Menü Analyse diesen Datensatz wählen.')
         return
     st.caption(f"Nächste Zelle: {pending[0][0]['name']} · {pending[0][1]}. Abgeschlossene Zellen werden nicht erneut abgerufen.")
-    if cfg.get('pilot'): st.info('Pilotdatensatz – kein repräsentativer Hochschulvergleich.')
+    if cfg.get('pilot'): st.info('Testabruf mit realen OpenAlex-Daten – kein repräsentativer Hochschulvergleich.')
     if not dsn and not cfg.get('pilot'):
         st.warning('Für Nicht-Pilotdatensätze wird eine dauerhafte PostgreSQL-Datenbank vorausgesetzt.')
     c1,c2,c3=st.columns(3)
@@ -172,7 +174,7 @@ def render_admin():
                 st.warning(result['reason'])
             st.success(f"{result['completed']} neue vollständige Zellen; insgesamt {result['done']}/{result['total']}.")
             if result['done']==result['total']:
-                st.info('Erhebung abgeschlossen. Wechsel zu Analyse → reale Daten.')
+                st.info('Erhebung abgeschlossen. Wechsel zu Analyse.')
             elif not result['completed']:
                 st.info('Keine vollständige Zelle in dieser Etappe. Bei einer sehr grossen Institution Request- oder Zeitbudget erhöhen.')
             else:
