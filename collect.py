@@ -98,7 +98,7 @@ def get_slice(api,cfg,iid,year):
     if any(w['subfield'] not in sub for w in byid.values()): raise RuntimeError('Kandidat ohne passende Subfield-Gruppe.')
     return dict(n=n,subfields=sub,works=list(byid.values()))
 
-def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot=0,extra=None,include=None,exclude=None,snapshot='v1'):
+def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot=0,extra=None,include=None,exclude=None,snapshot='v1',allow_shared=False):
     if not 1900<=int(start)<=int(end)<=2100: raise ValueError('Ungültige Jahre')
     if not countries or any(not re.fullmatch(r'[A-Z]{2}',x) for x in countries): raise ValueError('Ungültige Ländercodes')
     if language not in ('en','all'): raise ValueError('Sprache muss en oder all sein.')
@@ -108,16 +108,20 @@ def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot
     if not isinstance(extra,dict) or any(not valid_id(k) or not isinstance(v,list) or len(v)>49 or not all(valid_id(i) for i in v) for k,v in extra.items()):
         raise ValueError('Klinikzuordnung muss ein JSON-Objekt mit OpenAlex-Institutionen-IDs sein (max. 49 zusätzliche IDs je Hochschule).')
     if not all(valid_id(i) for i in [*include,*exclude]): raise ValueError('Ungültige Institutionen-ID.')
-    combine_mappings({},extra)
+    if not allow_shared: combine_mappings({},extra)
     search=sorted(set(SEARCH_TERMS+['review','meta-analysis','meta analyses','meta-analysis','metaanalyse']))
     return dict(field_id=int(field),start=int(start),end=int(end),countries=sorted(set(countries)),language=language,min_all_works=int(min_all_works),pilot=int(pilot),extra_affiliations={k:sorted(set(v)) for k,v in extra.items()},include=sorted(set(include)),exclude=sorted(set(exclude)),snapshot=str(snapshot),taxonomy_version=VERSION,search_terms=search,filter_version=1)
 
-def get_or_create_dataset(store,api,cfg):
+def get_or_create_dataset(store,api,cfg,universe=None):
     ident=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()[:16]
     existing=next((d for d in store.datasets() if d['id']==ident),None)
     if existing: return existing
     children={i for ids in cfg['extra_affiliations'].values() for i in ids}
-    inst=institutions(api,cfg['countries'],cfg['min_all_works'],cfg['include'],sorted(set(cfg['exclude'])|children))
+    if universe is None:
+        inst=institutions(api,cfg['countries'],cfg['min_all_works'],cfg['include'],sorted(set(cfg['exclude'])|children))
+    else:
+        inst=list(universe)
+        if cfg['include'] or cfg['exclude']: raise ValueError('CWTS-Universitätsliste ist fest; keine manuellen Einschluss-/Ausschluss-IDs.')
     if cfg['pilot']:
         inst=sorted(inst,key=lambda i:(i['id'] not in FOCUS,i['id']))[:cfg['pilot']]
     if not inst: raise RuntimeError('Keine Institutionen gefunden.')
