@@ -6,9 +6,14 @@ import plotly.graph_objects as go
 from storage import Store
 from analysis import prepare,aggregate,normalized,fit_nb,LABELS,METRICS
 from demo import demo
+from admin_ui import render_admin, secret
 st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
 st.title('Evidence Synthesis Monitor')
 st.caption('Bibliometrisches Benchmarking · OpenAlex')
+page=st.sidebar.radio('Bereich',['Analyse','Datenerhebung (Admin)'],key='esm_page')
+if page=='Datenerhebung (Admin)':
+    render_admin()
+    st.stop()
 with st.sidebar:
     use_demo=st.checkbox('Fiktive Demodaten',value=True)
     minimum=st.number_input('Mindestpublikationen im gesamten Zeitraum',min_value=1,value=100,step=50)
@@ -18,11 +23,11 @@ if use_demo:
     dataset,slices=demo()
 else:
     try:
-        store=Store(); datasets=store.datasets()
+        store=Store(dsn=secret('ESM_DATABASE_URL')); datasets=store.datasets()
     except Exception:
         st.error('Datenbankverbindung fehlgeschlagen. Verbindungsdaten prüfen.'); st.stop()
     if not datasets:
-        st.info('Noch keine Daten. Siehe README und collect.py.'); st.stop()
+        st.info('Noch keine Daten. Im Seitenmenü Datenerhebung (Admin) wählen oder collect.py verwenden.'); st.stop()
     names={d['id']:f"Field {d['config']['field_id']} · {d['config']['start']}–{d['config']['end']} · {d['config']['language']} · {d['id']}" for d in datasets}
     id=st.sidebar.selectbox('Datensatz',list(names),format_func=names.get); dataset=next(d for d in datasets if d['id']==id); slices=store.slices(id)
 cfg=dataset['config']; frame,works,quality=prepare(dataset,slices,minimum)
