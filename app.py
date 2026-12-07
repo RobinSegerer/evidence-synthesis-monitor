@@ -5,37 +5,42 @@ import plotly.express as px
 import plotly.graph_objects as go
 from storage import Store
 from analysis import prepare,aggregate,normalized,fit_nb,LABELS,METRICS
-from demo import demo
 from admin_ui import render_admin, secret
 st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
 st.title('Evidence Synthesis Monitor')
 st.caption('Bibliometrisches Benchmarking · OpenAlex')
-page=st.sidebar.radio('Bereich',['Analyse','Datenerhebung (Admin)'],key='esm_page')
+def go_to_collection():
+    st.session_state['esm_page']='Datenerhebung (Admin)'
+
+page=st.sidebar.radio('Bereich',['Datenerhebung (Admin)','Analyse'],key='esm_page')
 if page=='Datenerhebung (Admin)':
     render_admin()
     st.stop()
 with st.sidebar:
-    use_demo=st.checkbox('Fiktive Demodaten',value=True)
     minimum=st.number_input('Mindestpublikationen im gesamten Zeitraum',min_value=1,value=100,step=50)
     allow_partial=st.checkbox('Unvollständige Region explorativ zulassen',value=False,help='Nur Institutionen mit sämtlichen Jahren werden berücksichtigt.')
-if use_demo:
-    st.warning('DEMO – ausschliesslich künstliche Daten, keine realen Universitäten.')
-    dataset,slices=demo()
-else:
-    try:
-        store=Store(dsn=secret('ESM_DATABASE_URL')); datasets=store.datasets()
-    except Exception:
-        st.error('Datenbankverbindung fehlgeschlagen. Verbindungsdaten prüfen.'); st.stop()
-    if not datasets:
-        st.info('Noch keine Daten. Im Seitenmenü Datenerhebung (Admin) wählen oder collect.py verwenden.'); st.stop()
-    names={d['id']:f"Field {d['config']['field_id']} · {d['config']['start']}–{d['config']['end']} · {d['config']['language']} · {d['id']}" for d in datasets}
-    id=st.sidebar.selectbox('Datensatz',list(names),format_func=names.get); dataset=next(d for d in datasets if d['id']==id); slices=store.slices(id)
+try:
+    store=Store(dsn=secret('ESM_DATABASE_URL')); datasets=store.datasets()
+except Exception:
+    st.error('Datenbankverbindung fehlgeschlagen. Verbindungsdaten prüfen.'); st.stop()
+if not datasets:
+    st.info('Noch keine OpenAlex-Daten gespeichert. Starte zuerst eine Datenerhebung.')
+    st.button('Zur Datenerhebung',on_click=go_to_collection,type='primary')
+    st.stop()
+names={d['id']:f"Field {d['config']['field_id']} · {d['config']['start']}–{d['config']['end']} · {d['config']['language']} · {d['id']}" for d in datasets}
+id=st.sidebar.selectbox('Datensatz',list(names),format_func=names.get); dataset=next(d for d in datasets if d['id']==id); slices=store.slices(id)
+if not slices:
+    st.info('Die Institutionenliste ist vorbereitet, aber noch keine Institution-Jahr-Zelle wurde erhoben.')
+    st.button('Datenerhebung starten oder fortsetzen',on_click=go_to_collection,type='primary')
+    st.stop()
 cfg=dataset['config']; frame,works,quality=prepare(dataset,slices,minimum)
 st.caption(f"Field {cfg['field_id']} · {cfg['start']}–{cfg['end']} · Sprache: {cfg['language']} · Snapshot: {cfg['snapshot']}")
 if cfg.get('pilot'): st.warning('Pilotdatensatz – kein repräsentativer regionaler Benchmark.')
 if quality['missing']:
     st.warning(f"{quality['missing']} von {quality['total']} Institutionen sind unvollständig. Fehlende Zellen werden nie als Null interpretiert.")
-    if not allow_partial: st.stop()
+    if not allow_partial:
+        st.button('Datenerhebung fortsetzen',on_click=go_to_collection)
+        st.stop()
 if frame.empty: st.info('Keine vollständig erhobenen Institutionen über dem Mindestwert.'); st.stop()
 a=normalized(frame); years=aggregate(frame,['year']); countries=sorted(a.country.dropna().unique()); chosen=st.sidebar.multiselect('Angezeigte Länder (Referenz bleibt unverändert)',countries,default=countries); visible=a[a.country.isin(chosen)]
 if visible.empty: st.stop()
@@ -94,28 +99,25 @@ with tabs[4]:
         w=works[works.institution.isin(visible.institution)].copy(); lead=w.groupby(['name']).agg(n=('id','size'),first=('first','sum'),corresponding=('corresponding','sum'),corresponding_reported=('corresponding_reported','sum'),oa_known=('oa','count'),oa=('oa','sum')).reset_index(); st.dataframe(lead,hide_index=True); st.caption('Erst-/Korrespondenzautorenschaft: erfasste Metadaten, nicht zwingend vollständige Autorenschaft.')
 with tabs[5]:
     st.subheader('Direkter Fachvergleich bei identischen Institutionen')
-    if use_demo:
-        st.info('Für den Fachvergleich zwei reale Datensätze mit identischer Konfiguration erheben, z. B. Medizin und Psychologie.')
+    def comparable(d):
+        keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version']
+        return d['config']['field_id']!=cfg['field_id'] and all(d['config'].get(k)==cfg.get(k) for k in keys)
+    others=[d for d in datasets if comparable(d)]
+    if not others: st.info('Kein weiterer Datensatz mit identischen Abfrageparametern vorhanden.')
     else:
-        def comparable(d):
-            keys=['start','end','countries','language','min_all_works','pilot','extra_affiliations','include','exclude','snapshot','taxonomy_version','search_terms','filter_version']
-            return d['config']['field_id']!=cfg['field_id'] and all(d['config'].get(k)==cfg.get(k) for k in keys)
-        others=[d for d in datasets if comparable(d)]
-        if not others: st.info('Kein weiterer Datensatz mit identischen Abfrageparametern vorhanden.')
+        otherid=st.selectbox('Vergleichsdatensatz',[d['id'] for d in others],format_func=names.get)
+        otherds=next(d for d in others if d['id']==otherid); otherframe,_,oq=prepare(otherds,store.slices(otherid),minimum)
+        if (oq['missing'] or quality['missing']) and not allow_partial: st.warning('Vergleichsdatensatz unvollständig.')
         else:
-            otherid=st.selectbox('Vergleichsdatensatz',[d['id'] for d in others],format_func=names.get)
-            otherds=next(d for d in others if d['id']==otherid); otherframe,_,oq=prepare(otherds,store.slices(otherid),minimum)
-            if (oq['missing'] or quality['missing']) and not allow_partial: st.warning('Vergleichsdatensatz unvollständig.')
+            common=set(frame.institution)&set(otherframe.institution)
+            if not common: st.info('Keine gemeinsamen Institutionen über dem Mindestwert.')
             else:
-                common=set(frame.institution)&set(otherframe.institution)
-                if not common: st.info('Keine gemeinsamen Institutionen über dem Mindestwert.')
-                else:
-                    aa=normalized(frame[frame.institution.isin(common)]); bb=normalized(otherframe[otherframe.institution.isin(common)])
-                    aa['field']='Field '+str(cfg['field_id']); bb['field']='Field '+str(otherds['config']['field_id']); both=pd.concat([aa,bb]); pooled=aggregate(both,['field']); st.dataframe(pooled[['field','n','sr','ma','both','sr_pct','ma_pct','ma_minus_sr_pp','sr_among_ma_pct']].round(3),hide_index=True)
-                    metric3=st.selectbox('Fachvergleich-Indikator',['sr_pct','ma_pct','ma_minus_sr_pp','adjusted_gap_pp','oe_sr','oe_ma','sr_among_ma_pct']); compare=aa[['institution','name','country',metric3]].merge(bb[['institution',metric3]],on='institution',suffixes=('_a','_b')); compare=compare[compare.country.isin(chosen)]
-                    st.plotly_chart(px.scatter(compare,x=metric3+'_a',y=metric3+'_b',hover_name='name',color='country',labels={metric3+'_a':aa.field.iloc[0],metric3+'_b':bb.field.iloc[0]}),use_container_width=True)
-                    st.caption(f'{len(common)} gemeinsame Institutionen, Referenzen je Fach neu berechnet. Unterschiedliche Fachgrössen und Kooperationsprofile bleiben relevant.')
-                    st.download_button('Fachvergleich CSV',compare.to_csv(index=False).encode('utf-8-sig'),file_name='field_comparison.csv')
+                aa=normalized(frame[frame.institution.isin(common)]); bb=normalized(otherframe[otherframe.institution.isin(common)])
+                aa['field']='Field '+str(cfg['field_id']); bb['field']='Field '+str(otherds['config']['field_id']); both=pd.concat([aa,bb]); pooled=aggregate(both,['field']); st.dataframe(pooled[['field','n','sr','ma','both','sr_pct','ma_pct','ma_minus_sr_pp','sr_among_ma_pct']].round(3),hide_index=True)
+                metric3=st.selectbox('Fachvergleich-Indikator',['sr_pct','ma_pct','ma_minus_sr_pp','adjusted_gap_pp','oe_sr','oe_ma','sr_among_ma_pct']); compare=aa[['institution','name','country',metric3]].merge(bb[['institution',metric3]],on='institution',suffixes=('_a','_b')); compare=compare[compare.country.isin(chosen)]
+                st.plotly_chart(px.scatter(compare,x=metric3+'_a',y=metric3+'_b',hover_name='name',color='country',labels={metric3+'_a':aa.field.iloc[0],metric3+'_b':bb.field.iloc[0]}),use_container_width=True)
+                st.caption(f'{len(common)} gemeinsame Institutionen, Referenzen je Fach neu berechnet. Unterschiedliche Fachgrössen und Kooperationsprofile bleiben relevant.')
+                st.download_button('Fachvergleich CSV',compare.to_csv(index=False).encode('utf-8-sig'),file_name='field_comparison.csv')
 with tabs[6]:
     st.json(dict(dataset=dataset['id'],config=cfg,quality=quality)); st.dataframe(visible,hide_index=True)
     for title,df in [('Institutionen und Scores',a),('Subfield-Jahr-Zellen',frame),('Erkannte Titel',works)]:
