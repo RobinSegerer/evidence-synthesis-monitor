@@ -6,6 +6,7 @@ import pandas as pd
 from collect import API, COUNTRIES, catalog, sid, make_config, get_or_create_dataset, pending_cells
 from admin_core import authorized, login, password_configured, collection_lock, run_batch
 from storage import Store
+from affiliations import FOCUS, SWISS_HOSPITALS, resolve_swiss, combine_mappings
 
 COUNTRY_NAMES = dict(AT='Österreich',BE='Belgien',CH='Schweiz',CZ='Tschechien',DE='Deutschland',FR='Frankreich',HU='Ungarn',IE='Irland',LI='Liechtenstein',LU='Luxemburg',MC='Monaco',NL='Niederlande',PL='Polen',SK='Slowakei',SI='Slowenien',GB='Vereinigtes Königreich')
 BASE_FIELDS = {32:'Psychologie',27:'Medizin'}
@@ -95,13 +96,14 @@ def render_admin():
         end=c2.number_input('Endjahr',min_value=1900,max_value=2100,value=2025,step=1)
         countries=st.multiselect('Länder der Vergleichsregion',COUNTRIES,default=['CH'],format_func=lambda c:COUNTRY_NAMES[c])
         language=st.radio('Publikationssprache',['en','all'],format_func=lambda v:'Englisch in Zähler und Nenner' if v=='en' else 'Alle Sprachen (explorativ; Titelklassifikation nicht vollständig mehrsprachig)')
-        pilot=st.checkbox('Kurzer Testabruf (3 reale Institutionen aus OpenAlex)',value=True)
+        auto_hospitals=st.checkbox('Schweizer Universitätsspitäler und ausgewählte universitäre Spezialkliniken zuordnen',value=True)
+        pilot=st.checkbox('Kurzer Testabruf (bis zu 3 Institutionen; Basel, Bern, Zürich bevorzugt)',value=False)
         min_works=st.number_input('Institutionsweiter historischer Vorfilter',min_value=1,value=5000,step=1000)
         snapshot=st.text_input('Snapshot / Versionsname',value='v1',max_chars=60)
         with st.expander('Optionale manuelle Institutions- und Klinikzuordnung'):
             includes=st.text_input('Zusätzliche Institutions-IDs (mit Leerzeichen oder Komma getrennt)',max_chars=3000)
             excludes=st.text_input('Auszuschliessende Institutions-IDs',max_chars=3000)
-            extra=st.text_area('Klinikzuordnung als JSON, z. B. {"I123": ["I456"]} (Beispiel-IDs ersetzen)',value='{}',max_chars=20000)
+            extra=st.text_area('Manuelle Ergänzung/Überschreibung je Universität als JSON, z. B. {"I123": ["I456"]} (Beispiel-IDs ersetzen)',value='{}',max_chars=20000)
         confirmed=st.checkbox('Institutionenliste darf abgerufen werden (max. 100 HTTP-Anfragen; API-Budget beachten).')
         create=st.form_submit_button('Datensatz vorbereiten',disabled=not enabled)
     if create:
@@ -111,15 +113,28 @@ def render_admin():
             api=None
             try:
                 if not snapshot.strip(): raise ValueError('Snapshot darf nicht leer sein.')
-                cfg=make_config(field,start,end,countries,language,min_works,3 if pilot else 0,json.loads(extra),includes.replace(',',' ').split(),excludes.replace(',',' ').split(),snapshot.strip())
+                manual=json.loads(extra)
+                if not isinstance(manual,dict): raise ValueError('Klinikzuordnung muss ein Objekt sein.')
+                # Validate manual mappings before using the API.
+                make_config(field,start,end,countries,language,min_works,3 if pilot else 0,manual,includes.replace(',',' ').split(),excludes.replace(',',' ').split(),snapshot.strip())
                 with collection_lock():
                     api=API(limit=100,key=key,max_seconds=120)
-                    with st.spinner('Institutionenliste abrufen …'):
+                    with st.spinner('Institutionenliste und Klinikzuordnung abrufen …'):
+                        auto, audit = resolve_swiss(api) if auto_hospitals and 'CH' in countries else ({},[])
+                        combined=combine_mappings(auto,manual)
+                        include_ids=includes.replace(',',' ').split()
+                        if 'CH' in countries:
+                            include_ids=sorted(set(include_ids)|set(FOCUS)|set(auto))
+                        cfg=make_config(field,start,end,countries,language,min_works,3 if pilot else 0,combined,include_ids,excludes.replace(',',' ').split(),snapshot.strip())
+                        cfg['hospital_mapping_version']='ch-curated-v1' if auto else 'manual-v1'
+                        cfg['hospital_mapping_audit']=audit
                         dataset=get_or_create_dataset(store,api,cfg)
                     st.session_state['esm_selected_dataset']=dataset['id']
                     st.success(f"Datensatz {dataset['id']} vorbereitet: {len(dataset['institutions'])} Institutionen.")
             except (ValueError, json.JSONDecodeError):
                 st.error('Konfiguration ungültig: Jahre, Länderauswahl, Snapshot und Institutions-JSON prüfen.')
+            except RuntimeError as e:
+                st.error(str(e))
             except Exception:
                 st.error('Datensatz konnte nicht vorbereitet werden. Key, API-Limit, Verbindung und Institutionenfilter prüfen.')
             finally:
@@ -140,6 +155,14 @@ def render_admin():
     ident=st.selectbox('Datensatz',list(by_id),format_func=label,key='esm_selected_dataset')
     dataset=by_id[ident]; cfg=dataset['config']; total=len(dataset['institutions'])*(cfg['end']-cfg['start']+1)
     pending=pending_cells(store,dataset); done=total-len(pending)
+    if 'CH' in cfg.get('countries',[]) and not cfg.get('hospital_mapping_version'):
+        st.warning('Älterer Datensatz ohne automatische Klinikzuordnung. Für konsolidierte Ergebnisse einen neuen Datensatz vorbereiten.')
+    if cfg.get('hospital_mapping_version')=='ch-curated-v1' and any(c!='CH' for c in cfg['countries']):
+        st.warning('Klinikzuordnung automatisch nur für die Schweiz. Für einen fairen internationalen Vergleich ausländische Kliniken ergänzen oder eine separate Analyse ohne Klinikzuordnung erheben.')
+    if cfg.get('hospital_mapping_audit'):
+        with st.expander('Aufgelöste Schweizer Klinikzuordnungen',expanded=True):
+            st.dataframe(pd.DataFrame(cfg['hospital_mapping_audit']),hide_index=True)
+            st.caption('Nicht eindeutig identifizierte Spezialkliniken fehlen; manuell ergänzen. Manuelle Überschreibungen sind in der effektiven Konfiguration dokumentiert.')
     with st.expander('Institutionen und Abfragekonfiguration'):
         st.dataframe(pd.DataFrame(dataset['institutions']),hide_index=True)
         st.json(cfg)
