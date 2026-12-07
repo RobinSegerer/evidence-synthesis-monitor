@@ -6,7 +6,8 @@ import pandas as pd
 from collect import API, COUNTRIES, catalog, sid, make_config, get_or_create_dataset, pending_cells
 from admin_core import authorized, login, password_configured, collection_lock, run_batch
 from storage import Store
-from affiliations import FOCUS, SWISS_HOSPITALS, resolve_swiss, combine_mappings
+from affiliations import FOCUS
+from leiden import get_tables, parse_tables, select_universe, VERSION as LEIDEN_VERSION, DOI as LEIDEN_DOI
 
 COUNTRY_NAMES = dict(AT='Österreich',BE='Belgien',CH='Schweiz',CZ='Tschechien',DE='Deutschland',FR='Frankreich',HU='Ungarn',IE='Irland',LI='Liechtenstein',LU='Luxemburg',MC='Monaco',NL='Niederlande',PL='Polen',SK='Slowakei',SI='Slowenien',GB='Vereinigtes Königreich')
 BASE_FIELDS = {32:'Psychologie',27:'Medizin'}
@@ -89,56 +90,69 @@ def render_admin():
         finally:
             if api: api.session.close(); report(api)
     fields={**BASE_FIELDS,**st.session_state.get('esm_fields',{})}
+    mode=st.radio('Institutionelle Abgrenzung',['leiden','direct'],format_func=lambda x: 'Leiden 2026 – Universität inkl. Components und Joint Facilities (Full Counting)' if x=='leiden' else 'Direkte Universitätsaffiliation – gleiche Leiden-Vergleichsgruppe')
+    st.caption('Einheitliche internationale Vergleichsgruppe gemäss CWTS Leiden Ranking 2026. Keine automatische Sonderzuordnung für die Schweiz. Die direkten Affiliationsdaten bilden die Sensitivitätsanalyse.')
+    st.markdown('[CWTS-Quelldaten (CC0, 2026)](https://doi.org/'+LEIDEN_DOI+')')
+    with st.expander('1a. Internationales Universitätsverzeichnis laden',expanded='esm_leiden' not in st.session_state):
+        st.caption('Einmalig pro Sitzung: nur die beiden Zuordnungstabellen aus dem ZIP laden, nicht das gesamte 5,1-GB-Archiv. Kein OpenAlex-Abruf.')
+        if st.button('Leiden-Tabellen automatisch laden'):
+            try:
+                with st.spinner('CWTS-Tabellen über HTTP-Teilabruf laden …'):
+                    st.session_state['esm_leiden']=parse_tables(*get_tables())
+                st.success('CWTS-Verzeichnis validiert.')
+            except Exception as e:
+                st.error('Automatischer Teilabruf fehlgeschlagen ('+type(e).__name__+'). Bitte alternativ die beiden entpackten TSV-Tabellen hochladen.')
+        ufile=st.file_uploader('university (tab-getrennt)',type=['txt','tsv','csv'],key='leiden_u')
+        rfile=st.file_uploader('university_affiliated_organization (tab-getrennt)',type=['txt','tsv','csv'],key='leiden_r')
+        if st.button('Hochgeladene Tabellen validieren',disabled=not (ufile and rfile)):
+            try:
+                st.session_state['esm_leiden']=parse_tables(ufile.getvalue(),rfile.getvalue())
+                st.success('CWTS-Verzeichnis validiert.')
+            except (ValueError,UnicodeError) as e:
+                st.error(str(e))
+        parsed=st.session_state.get('esm_leiden')
+        if parsed:
+            st.success(f'{len(parsed[0])} Universitäten · {len(parsed[2])} Beziehungen · SHA-256 {parsed[3][:16]}…')
+    parsed=st.session_state.get('esm_leiden')
     with st.form('esm_create'):
         field=st.selectbox('OpenAlex Field',list(fields),format_func=lambda v:f'{fields[v]} ({v})')
         c1,c2=st.columns(2)
-        start=c1.number_input('Startjahr',min_value=1900,max_value=2100,value=2024,step=1)
+        start=c1.number_input('Startjahr',min_value=1900,max_value=2100,value=2015,step=1)
         end=c2.number_input('Endjahr',min_value=1900,max_value=2100,value=2025,step=1)
-        countries=st.multiselect('Länder der Vergleichsregion',COUNTRIES,default=['CH'],format_func=lambda c:COUNTRY_NAMES[c])
+        region_codes=sorted({x['country'] for x in parsed[0].values()}) if parsed else COUNTRIES
+        countries=st.multiselect('Länder der Vergleichsregion',region_codes,default=['CH'] if 'CH' in region_codes else [],format_func=lambda c:COUNTRY_NAMES.get(c,c))
         language=st.radio('Publikationssprache',['en','all'],format_func=lambda v:'Englisch in Zähler und Nenner' if v=='en' else 'Alle Sprachen (explorativ; Titelklassifikation nicht vollständig mehrsprachig)')
-        auto_hospitals=st.checkbox('Schweizer Universitätsspitäler und ausgewählte universitäre Spezialkliniken zuordnen',value=True)
         pilot=st.checkbox('Kurzer Testabruf (bis zu 3 Institutionen; Basel, Bern, Zürich bevorzugt)',value=False)
-        min_works=st.number_input('Institutionsweiter historischer Vorfilter',min_value=1,value=5000,step=1000)
         snapshot=st.text_input('Snapshot / Versionsname',value='v1',max_chars=60)
-        with st.expander('Optionale manuelle Institutions- und Klinikzuordnung'):
-            includes=st.text_input('Zusätzliche Institutions-IDs (mit Leerzeichen oder Komma getrennt)',max_chars=3000)
-            excludes=st.text_input('Auszuschliessende Institutions-IDs',max_chars=3000)
-            extra=st.text_area('Manuelle Ergänzung/Überschreibung je Universität als JSON, z. B. {"I123": ["I456"]} (Beispiel-IDs ersetzen)',value='{}',max_chars=20000)
-        confirmed=st.checkbox('Institutionenliste darf abgerufen werden (max. 100 HTTP-Anfragen; API-Budget beachten).')
-        create=st.form_submit_button('Datensatz vorbereiten',disabled=not enabled)
+        st.caption('Die CWTS-Auswahl ersetzt den historischen OpenAlex-Publikationsvorfilter. In der Analyse bleibt die fachbezogene Mindestpublikationszahl separat einstellbar.')
+        confirmed=st.checkbox('Datensatz mit den gewählten Einstellungen anlegen. Noch keine Publikationsabfragen.')
+        create=st.form_submit_button('Datensatz vorbereiten',disabled=not (enabled and parsed))
     if create:
         if not confirmed:
-            st.warning('Bitte den Abruf bestätigen.')
+            st.warning('Bitte die Erstellung bestätigen.')
         else:
-            api=None
             try:
                 if not snapshot.strip(): raise ValueError('Snapshot darf nicht leer sein.')
-                manual=json.loads(extra)
-                if not isinstance(manual,dict): raise ValueError('Klinikzuordnung muss ein Objekt sein.')
-                # Validate manual mappings before using the API.
-                make_config(field,start,end,countries,language,min_works,3 if pilot else 0,manual,includes.replace(',',' ').split(),excludes.replace(',',' ').split(),snapshot.strip())
+                universe,mapping,audit,digest=select_universe(parsed,countries,mode=='leiden')
+                if pilot:
+                    universe=sorted(universe,key=lambda i:(i['id'] not in FOCUS,i['id']))[:3]
+                    ids={i['id'] for i in universe}
+                    mapping={k:v for k,v in mapping.items() if k in ids}
+                    audit=[x for x in audit if x['university'] in ids]
+                cfg=make_config(field,start,end,countries,language,1,3 if pilot else 0,mapping,[],[],snapshot.strip(),allow_shared=True)
+                cfg['hospital_mapping_version']=LEIDEN_VERSION if mode=='leiden' else 'cwts-2026-direct-v1'
+                cfg['institution_universe']='cwts-2026'
+                cfg['institution_source_doi']=LEIDEN_DOI
+                cfg['institution_source_hash']=digest
+                cfg['hospital_mapping_audit']=audit
                 with collection_lock():
-                    api=API(limit=100,key=key,max_seconds=120)
-                    with st.spinner('Institutionenliste und Klinikzuordnung abrufen …'):
-                        auto, audit = resolve_swiss(api) if auto_hospitals and 'CH' in countries else ({},[])
-                        combined=combine_mappings(auto,manual)
-                        include_ids=includes.replace(',',' ').split()
-                        if 'CH' in countries:
-                            include_ids=sorted(set(include_ids)|set(FOCUS)|set(auto))
-                        cfg=make_config(field,start,end,countries,language,min_works,3 if pilot else 0,combined,include_ids,excludes.replace(',',' ').split(),snapshot.strip())
-                        cfg['hospital_mapping_version']='ch-curated-v1' if auto else 'manual-v1'
-                        cfg['hospital_mapping_audit']=audit
-                        dataset=get_or_create_dataset(store,api,cfg)
-                    st.session_state['esm_selected_dataset']=dataset['id']
-                    st.success(f"Datensatz {dataset['id']} vorbereitet: {len(dataset['institutions'])} Institutionen.")
-            except (ValueError, json.JSONDecodeError):
-                st.error('Konfiguration ungültig: Jahre, Länderauswahl, Snapshot und Institutions-JSON prüfen.')
-            except RuntimeError as e:
+                    dataset=get_or_create_dataset(store,None,cfg,universe=universe)
+                st.session_state['esm_selected_dataset']=dataset['id']
+                st.success(f"Datensatz {dataset['id']} vorbereitet: {len(dataset['institutions'])} Institutionen.")
+            except ValueError as e:
                 st.error(str(e))
             except Exception:
-                st.error('Datensatz konnte nicht vorbereitet werden. Key, API-Limit, Verbindung und Institutionenfilter prüfen.')
-            finally:
-                if api: api.session.close(); report(api)
+                st.error('Datensatz konnte nicht gespeichert werden. Datenbank und Konfiguration prüfen.')
     st.subheader('2. Daten erheben oder fortsetzen')
     try:
         datasets=store.datasets()
@@ -155,14 +169,14 @@ def render_admin():
     ident=st.selectbox('Datensatz',list(by_id),format_func=label,key='esm_selected_dataset')
     dataset=by_id[ident]; cfg=dataset['config']; total=len(dataset['institutions'])*(cfg['end']-cfg['start']+1)
     pending=pending_cells(store,dataset); done=total-len(pending)
-    if 'CH' in cfg.get('countries',[]) and not cfg.get('hospital_mapping_version'):
-        st.warning('Älterer Datensatz ohne automatische Klinikzuordnung. Für konsolidierte Ergebnisse einen neuen Datensatz vorbereiten.')
+    if not cfg.get('institution_universe'):
+        st.warning('Älterer Datensatz ohne einheitliche CWTS-Vergleichsgruppe. Für internationale Vergleiche einen neuen Datensatz vorbereiten.')
     if cfg.get('hospital_mapping_version')=='ch-curated-v1' and any(c!='CH' for c in cfg['countries']):
         st.warning('Klinikzuordnung automatisch nur für die Schweiz. Für einen fairen internationalen Vergleich ausländische Kliniken ergänzen oder eine separate Analyse ohne Klinikzuordnung erheben.')
     if cfg.get('hospital_mapping_audit'):
-        with st.expander('Aufgelöste Schweizer Klinikzuordnungen',expanded=True):
+        with st.expander('Dokumentierte institutionelle Zuordnungen',expanded=False):
             st.dataframe(pd.DataFrame(cfg['hospital_mapping_audit']),hide_index=True)
-            st.caption('Nicht eindeutig identifizierte Spezialkliniken fehlen; manuell ergänzen. Manuelle Überschreibungen sind in der effektiven Konfiguration dokumentiert.')
+            st.caption('Bei CWTS-Konsolidierung zählen component und joint; associated wird nicht zusätzlich pauschal eingerechnet. Im direkten Modus werden keine zusätzlichen Institutionen einbezogen.')
     with st.expander('Institutionen und Abfragekonfiguration'):
         st.dataframe(pd.DataFrame(dataset['institutions']),hide_index=True)
         st.json(cfg)
@@ -179,7 +193,9 @@ def render_admin():
     budget=c2.number_input('Max. HTTP-Anfragen',min_value=10,max_value=1000,value=100,step=10)
     seconds=c3.number_input('Zeitbudget in Sekunden (ca.)',min_value=30,max_value=600,value=120,step=30)
     confirm=st.checkbox('Ich bestätige diesen Abruf und das mögliche OpenAlex-Kostenbudget.',key='esm_run_confirm')
-    runnable=enabled and bool(dsn or cfg.get('pilot'))
+    runnable=enabled and bool(dsn or cfg.get('pilot')) and cfg.get('institution_universe')=='cwts-2026'
+    if not cfg.get('institution_universe'):
+        st.warning('Neue Abrufe mit älterer Institutionsdefinition sind deaktiviert. Bereits gespeicherte Daten bleiben erhalten.')
     if st.button('Nächste Etappe abrufen',type='primary',disabled=not (runnable and confirm)):
         # Recheck authorisation before expensive or mutating work.
         if not authorized(secret('ESM_ADMIN_PASSWORD'),st.session_state.get('esm_admin_grant')):
