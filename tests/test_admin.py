@@ -54,4 +54,23 @@ class TestAdmin(unittest.TestCase):
             self.assertEqual(result['done'],2)
             fetch.assert_called_once_with(api,cfg,'I1',2025)
 
+    def test_continuous_run_over_30_cells(self):
+        cfg=make_config(32,2015,2025,['CH'])
+        inst=[dict(id='I'+str(i),name='Test '+str(i),country='CH') for i in range(1,5)]
+        api=SimpleNamespace(calls=0,cost_usd=0.,cost_reported=0)
+        payload=dict(n=1,subfields={'3201':1},works=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            store=Store(Path(tmp)/'test.sqlite',dsn='')
+            with patch('collect.institutions',return_value=inst):
+                d=get_or_create_dataset(store,None,cfg)
+            with patch('admin_core.get_slice',return_value=payload) as fetch:
+                result=run_batch(store,api,d,None)
+                self.assertEqual(result['completed'],44)
+                self.assertEqual(result['done'],44)
+                self.assertEqual(fetch.call_count,44)
+            with patch('admin_core.get_slice') as fetch:
+                result=run_batch(store,api,d,None)
+                self.assertEqual(result['completed'],0)
+                fetch.assert_not_called()
+
 if __name__=='__main__': unittest.main()
