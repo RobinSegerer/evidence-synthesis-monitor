@@ -29,6 +29,11 @@ class API:
             if self.remaining()<=1: raise CollectionLimit('Zeitlimit erreicht. Abgeschlossene Zellen bleiben gespeichert.')
             self.wait(max(0,self.pause-(time.monotonic()-self.last)))
             self.calls+=1
+            callback=getattr(self,'on_request',None)
+            if callback:
+                f=params.get('filter','')
+                phase='Review-Titel abrufen' if 'title.search:' in f else 'Subfields gruppieren' if params.get('group_by') else 'Publikations-IDs für Deduplikation abrufen' if params.get('select')=='id,primary_topic' else 'Gesamtpublikationen zählen'
+                callback(phase,self.calls)
             try:
                 r=self.session.get('https://api.openalex.org/'+endpoint,params={**params,'api_key':self.key},timeout=max(1,min(90,self.remaining())))
             except requests.RequestException:
