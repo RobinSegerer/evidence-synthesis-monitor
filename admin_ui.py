@@ -180,6 +180,9 @@ def render_admin():
     with st.expander('Institutionen und Abfragekonfiguration'):
         st.dataframe(pd.DataFrame(dataset['institutions']),hide_index=True)
         st.json(cfg)
+    large_groups=[i['name'] for i in dataset['institutions'] if len(set([i['id'],*cfg['extra_affiliations'].get(i['id'],[])]))>100]
+    if large_groups:
+        st.info('Mehr als 100 Affiliations-IDs: zusätzliche Teilabfragen mit Deduplikation aller Publikations-IDs erforderlich für '+', '.join(large_groups)+'. Diese Zellen können mehr Zeit und API-Anfragen benötigen.')
     bar=st.progress(done/total if total else 0,text=f'{done}/{total} Institution-Jahr-Zellen vollständig gespeichert')
     if not pending:
         st.success('Datenerhebung vollständig. Im Menü Analyse diesen Datensatz wählen.')
