@@ -72,28 +72,53 @@ def institutions(api,countries,min_works,include,exclude):
         if i not in byid: byid[i]=api.get('institutions/'+i,{})
     return sorted([dict(id=i,name=x['display_name'],country=x.get('country_code'),ror=x.get('ror')) for i,x in byid.items() if i not in exclude],key=lambda x:x['id'])
 
-def filters(cfg,iid,year):
-    aff=sorted(set([iid,*cfg['extra_affiliations'].get(iid,[])]))
+OR_LIMIT=100
+
+def affiliation_ids(cfg,iid):
+    return sorted(set([iid,*cfg['extra_affiliations'].get(iid,[])]))
+
+def filters(cfg,iid,year,aff=None):
+    aff=affiliation_ids(cfg,iid) if aff is None else sorted(set(aff))
+    if not aff or len(aff)>OR_LIMIT:
+        raise ValueError('OpenAlex-OR-Filter muss 1 bis 100 Institutions-IDs enthalten.')
     f=[f"primary_topic.field.id:{cfg['field_id']}", 'type:article|review','primary_location.source.type:journal',f'publication_year:{year}', 'authorships.institutions.id:'+'|'.join(aff)]
     if cfg['language']!='all': f.append('language:'+cfg['language'])
     return ','.join(f)
 
 def get_slice(api,cfg,iid,year):
-    f=filters(cfg,iid,year)
-    n=int(api.get('works',{'filter':f,'per_page':1,'select':'id'})['meta']['count'])
-    if n==0: return dict(n=0,subfields={},works=[])
-    d=api.get('works',{'filter':f,'group_by':'primary_topic.subfield.id','per_page':100})
-    sub={sid(g['key']):int(g['count']) for g in d['group_by']}
-    if sum(sub.values())!=n: raise RuntimeError(f'Subfield-Gruppen inkonsistent bei {iid}/{year}: {sum(sub.values())} != {n}')
-    terms=cfg['search_terms']; byid={}
-    for k in range(0,len(terms),35):
-        query='|'.join(terms[k:k+35])
-        for w in api.pages('works',{'filter':f+',title.search:'+query,'select':'id,display_name,doi,publication_year,primary_topic,authorships,open_access,type,language'}):
-            wid=sid(w['id']); topic=w.get('primary_topic') or {}; sf=sid((topic.get('subfield') or {}).get('id'))
-            aff=set([iid,*cfg['extra_affiliations'].get(iid,[])])
-            auth=w.get('authorships') or []
-            def matched(a): return any(sid(v.get('id')) in aff for v in a.get('institutions',[]))
-            byid[wid]=dict(id=wid,title=w.get('display_name') or '',doi=w.get('doi'),subfield=sf or 'unknown',language=w.get('language'),type=w.get('type'),oa=(w.get('open_access') or {}).get('is_oa'),first=any(a.get('author_position')=='first' and matched(a) for a in auth),corresponding=any(a.get('is_corresponding') and matched(a) for a in auth),corresponding_reported=any(a.get('is_corresponding') for a in auth))
+    aff=affiliation_ids(cfg,iid)
+    batches=[filters(cfg,iid,year,aff[k:k+OR_LIMIT]) for k in range(0,len(aff),OR_LIMIT)]
+    universe=None
+    if len(batches)==1:
+        f=batches[0]
+        n=int(api.get('works',{'filter':f,'per_page':1,'select':'id'})['meta']['count'])
+        if n==0: return dict(n=0,subfields={},works=[])
+        d=api.get('works',{'filter':f,'group_by':'primary_topic.subfield.id','per_page':100})
+        sub={sid(g['key']):int(g['count']) for g in d['group_by']}
+        if sum(sub.values())!=n: raise RuntimeError(f'Subfield-Gruppen inkonsistent bei {iid}/{year}: {sum(sub.values())} != {n}')
+    else:
+        # Never sum overlapping group counts: deduplicate the entire denominator.
+        universe={}
+        for f in batches:
+            for w in api.pages('works',{'filter':f,'select':'id,primary_topic'}):
+                wid=sid(w['id']); topic=w.get('primary_topic') or {}; sf=sid((topic.get('subfield') or {}).get('id'))
+                if not wid or not sf: raise RuntimeError('Publikation ohne ID oder Subfield; keine Speicherung.')
+                if wid in universe and universe[wid]!=sf: raise RuntimeError('Inkonsistentes Subfield in Teilabfragen; keine Speicherung.')
+                universe[wid]=sf
+        n=len(universe); sub={}
+        for sf in universe.values(): sub[sf]=sub.get(sf,0)+1
+        if n==0: return dict(n=0,subfields={},works=[])
+    terms=cfg['search_terms']; byid={}; aff=set(aff)
+    for f in batches:
+        for k in range(0,len(terms),35):
+            query='|'.join(terms[k:k+35])
+            for w in api.pages('works',{'filter':f+',title.search:'+query,'select':'id,display_name,doi,publication_year,primary_topic,authorships,open_access,type,language'}):
+                wid=sid(w['id']); topic=w.get('primary_topic') or {}; sf=sid((topic.get('subfield') or {}).get('id'))
+                if universe is not None and (wid not in universe or universe[wid]!=sf):
+                    raise RuntimeError('Kandidat nicht im deduplizierten Nenner; keine Speicherung.')
+                auth=w.get('authorships') or []
+                def matched(a): return any(sid(v.get('id')) in aff for v in a.get('institutions',[]))
+                byid[wid]=dict(id=wid,title=w.get('display_name') or '',doi=w.get('doi'),subfield=sf or 'unknown',language=w.get('language'),type=w.get('type'),oa=(w.get('open_access') or {}).get('is_oa'),first=any(a.get('author_position')=='first' and matched(a) for a in auth),corresponding=any(a.get('is_corresponding') and matched(a) for a in auth),corresponding_reported=any(a.get('is_corresponding') for a in auth))
     if len(byid)>n: raise RuntimeError('Kandidatenzahl grösser als Nenner; keine Speicherung.')
     if any(w['subfield'] not in sub for w in byid.values()): raise RuntimeError('Kandidat ohne passende Subfield-Gruppe.')
     return dict(n=n,subfields=sub,works=list(byid.values()))
@@ -105,12 +130,12 @@ def make_config(field,start,end,countries,language='en',min_all_works=5000,pilot
     if int(field)<1 or int(min_all_works)<1 or int(pilot)<0: raise ValueError('Ungültige Konfiguration')
     extra=extra or {}; include=include or []; exclude=exclude or []
     valid_id=lambda i: isinstance(i,str) and bool(re.fullmatch(r'I\d+',i))
-    if not isinstance(extra,dict) or any(not valid_id(k) or not isinstance(v,list) or len(v)>49 or not all(valid_id(i) for i in v) for k,v in extra.items()):
-        raise ValueError('Klinikzuordnung muss ein JSON-Objekt mit OpenAlex-Institutionen-IDs sein (max. 49 zusätzliche IDs je Hochschule).')
+    if not isinstance(extra,dict) or any(not valid_id(k) or not isinstance(v,list) or not all(valid_id(i) for i in v) for k,v in extra.items()):
+        raise ValueError('Klinikzuordnung muss ein JSON-Objekt mit OpenAlex-Institutionen-IDs sein.')
     if not all(valid_id(i) for i in [*include,*exclude]): raise ValueError('Ungültige Institutionen-ID.')
     if not allow_shared: combine_mappings({},extra)
     search=sorted(set(SEARCH_TERMS+['review','meta-analysis','meta analyses','meta-analysis','metaanalyse']))
-    return dict(field_id=int(field),start=int(start),end=int(end),countries=sorted(set(countries)),language=language,min_all_works=int(min_all_works),pilot=int(pilot),extra_affiliations={k:sorted(set(v)) for k,v in extra.items()},include=sorted(set(include)),exclude=sorted(set(exclude)),snapshot=str(snapshot),taxonomy_version=VERSION,search_terms=search,filter_version=1)
+    return dict(field_id=int(field),start=int(start),end=int(end),countries=sorted(set(countries)),language=language,min_all_works=int(min_all_works),pilot=int(pilot),extra_affiliations={k:sorted(set(v)) for k,v in extra.items()},include=sorted(set(include)),exclude=sorted(set(exclude)),snapshot=str(snapshot),taxonomy_version=VERSION,search_terms=search,filter_version=2)
 
 def get_or_create_dataset(store,api,cfg,universe=None):
     ident=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()[:16]
