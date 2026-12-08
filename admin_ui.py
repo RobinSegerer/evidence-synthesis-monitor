@@ -1,5 +1,6 @@
 """Simple collection UI with bounded, explicitly initiated requests."""
 import os
+import time
 import streamlit as st
 import pandas as pd
 from collect import API, make_config, get_or_create_dataset, pending_cells
@@ -20,7 +21,7 @@ def secret(name):
     return os.getenv(name,'')
 
 def report(api):
-    st.caption(f'HTTP-Anfragen in dieser Etappe: {api.calls}')
+    st.caption(f'HTTP-Anfragen in diesem Lauf: {api.calls}')
     if api.cost_reported:
         st.caption(f'Von OpenAlex gemeldete Kosten: USD {api.cost_usd:.4f} ({api.cost_reported}/{api.calls} Antworten mit Kostenangabe; kein verbindlicher Gesamtbetrag).')
 
@@ -128,32 +129,36 @@ def render_admin():
     if not cfg.get('institution_universe'):
         st.warning('Dieser alte Datensatz hat keine einheitliche CWTS-Definition. Bitte neuen Vergleich anlegen.'); return
     st.caption(f"Nächste Einheit: {pending[0][0]['name']} · {pending[0][1]}")
-    with st.expander('Abrufgrenzen (optional)'):
-        cells=st.number_input('Max. Universität-Jahr-Einheiten pro Etappe',1,30,30)
-        budget=st.number_input('Max. HTTP-Anfragen pro Etappe',10,1000,300,step=10)
-        seconds=st.number_input('Max. Dauer pro Etappe (Sekunden)',30,600,180,step=30)
-    st.caption(f'Pro Klick höchstens {cells} Einheiten, {budget} HTTP-Anfragen und ca. {seconds} Sekunden. OpenAlex kann Kosten berechnen. Keine automatischen Folgeabrufe.')
+    # One explicitly initiated run; no recurring or automatically restarted jobs.
+    budget=50000
+    seconds=8*60*60
+    st.caption('Ein Klick verarbeitet alle noch offenen Einheiten fortlaufend. Der Lauf endet bei Abschluss, API-Limit, Fehler, manuellem Stopp oder nach spätestens etwa acht Stunden (max. 50 000 HTTP-Anfragen). OpenAlex kann Kosten berechnen; das Anfragebudget ist kein Kostenlimit.')
+    st.caption('App während des Abrufs geöffnet lassen. Ein Streamlit-Neustart oder Verbindungsabbruch kann den Lauf beenden. Zum Abbrechen die Streamlit-Stoppfunktion verwenden; zum Fortsetzen erneut starten.')
     if st.button('Datenerhebung starten' if done==0 else 'Datenerhebung fortsetzen',type='primary'):
         api=None; status=st.empty()
         try:
             with collection_lock():
                 api=API(limit=int(budget),key=key,max_seconds=int(seconds))
                 current=['']
+                started_at=time.monotonic()
+                def elapsed():
+                    mins=int((time.monotonic()-started_at)//60)
+                    return f'{mins//60} h {mins%60:02d} min' if mins>=60 else f'{mins} min'
                 def started(name,year):
                     current[0]=f'{name} · {year}'
                     status.info(f'{current[0]}: Publikationsdaten werden abgefragt …')
                 def request_progress(phase,calls):
-                    status.info(f'{current[0]}: {phase} · HTTP-Anfrage {calls}')
+                    status.info(f'{current[0]}: {phase} · HTTP-Anfrage {calls} · Laufzeit {elapsed()}')
                 api.on_request=request_progress
                 def progress(n,t,name,year,calls):
                     bar.progress(n/t,text=f'{n}/{t} Universität-Jahr-Einheiten gespeichert')
                     status.success(f'{name} · {year}: geprüft und in Supabase gespeichert ({calls} HTTP-Anfragen).')
-                result=run_batch(store,api,dataset,int(cells),progress,started=started)
+                result=run_batch(store,api,dataset,None,progress,started=started)
             if result['reason']: st.warning(result['reason'])
             st.success(f"{result['completed']} neue Einheiten gespeichert; insgesamt {result['done']}/{result['total']}.")
             if result['done']==result['total']: st.info('Fertig. Öffne Analyse.')
-            elif not result['completed']: st.info('Keine vollständige neue Einheit. Bei grossen Universitäten können höhere Abrufgrenzen erforderlich sein.')
-            else: st.info('Mit Datenerhebung fortsetzen die nächste Etappe abrufen.')
+            elif not result['completed']: st.info('Keine vollständige neue Einheit gespeichert. API-Kontingent oder gemeldeten Fehler prüfen; danach fortsetzen.')
+            else: st.info('Lauf beendet. Datenerhebung fortsetzen setzt am gespeicherten Stand an.')
         except RuntimeError as e:
             st.error(str(e))
         except Exception as e:
