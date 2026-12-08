@@ -120,3 +120,8 @@ Zwei Modi verwenden dieselbe CWTS-Universitätsliste: (1) Leiden-Konsolidierung,
 Die Datenerhebung ist ohne separaten Login oder Freigabeschalter nutzbar. `ESM_ADMIN_PASSWORD` und `ESM_PRIVATE_APP` werden nicht mehr benötigt. `OPENALEX_API_KEY` und `ESM_DATABASE_URL` bleiben erforderlich. Bei öffentlicher Bereitstellung können Besucher das API-Kontingent beanspruchen und Datensätze anlegen. Abrufe erfolgen ausschliesslich auf Klick und mit begrenzter Dauer, Anfragezahl und Etappengrösse.
 
 Fachgebiet (Psychologie/Medizin), Region (Schweiz/DACH/Europa/Weltweit) und Zeitraum reichen zur Vorbereitung. Die CWTS-Tabellen werden beim ersten Bedarf automatisch geladen. Erweiterte Methoden- und Abrufoptionen sind eingeklappt. Pro Klick erfolgt eine begrenzte Etappe; die Oberfläche zeigt die aktuelle Universität, Jahr, laufende Abfragephase, Anzahl HTTP-Anfragen und gespeicherte Einheiten. Bestehende Datensätze bleiben erhalten. Eine private Plattformfreigabe ist optional.
+
+
+## Fortlaufender Abruf
+
+Die aktuelle Online-Oberfläche startet mit einem Klick einen fortlaufenden Lauf über sämtliche offenen Universität-Jahr-Einheiten. Keine 30-Einheiten-Grenze mehr. Als technische Obergrenzen gelten 8 Stunden und 50 000 HTTP-Anfragen pro Lauf; das OpenAlex-Kontingent kann früher erschöpft sein. Nach jeder vollständigen Einheit erfolgt ein Datenbank-Commit. Bei Fehler, Stopp oder Neustart erneut auf Datenerhebung fortsetzen klicken. Streamlit Community Cloud garantiert keinen unbeaufsichtigten Hintergrundbetrieb bei geschlossener Browser-Sitzung. Die App geöffnet lassen; keine automatischen Folgeabrufe nach einem Fehler oder Plattformabbruch.
