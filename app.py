@@ -11,10 +11,10 @@ st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
 st.title('Evidence Synthesis Monitor')
 st.caption('Bibliometrisches Benchmarking · OpenAlex')
 def go_to_collection():
-    st.session_state['esm_page']='Datenerhebung (Admin)'
+    st.session_state['esm_page_simple']='Datenerhebung'
 
-page=st.sidebar.radio('Bereich',['Datenerhebung (Admin)','Analyse'],key='esm_page')
-if page=='Datenerhebung (Admin)':
+page=st.sidebar.radio('Bereich',['Datenerhebung','Analyse'],key='esm_page_simple')
+if page=='Datenerhebung':
     render_admin()
     st.stop()
 with st.sidebar:
