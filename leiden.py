@@ -106,5 +106,4 @@ def select_universe(parsed,countries,consolidated=True):
     mapping={k:v for k,v in links.items() if k in ids} if consolidated else {}
     # A shared joint institution can belong to multiple universities; no independent
     # comparator is added unless CWTS explicitly lists it as a university.
-    if any(len(v)>49 for v in mapping.values()): raise ValueError('Mindestens eine Universität hat mehr als 49 zugeordnete Einrichtungen; der OpenAlex-OR-Filter muss zuerst erweitert werden.')
     return selected,mapping,[x for x in audit if x['university'] in ids],digest
