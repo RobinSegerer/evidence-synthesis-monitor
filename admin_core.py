@@ -49,14 +49,15 @@ def collection_lock():
         _collection_lock.release()
 
 def run_batch(store, api, dataset, max_cells, progress=None, started=None):
-    if not 1 <= int(max_cells) <= 30:
-        raise ValueError('Maximal 30 Zellen je Etappe.')
+    if max_cells is not None and not 1 <= int(max_cells) <= 30:
+        raise ValueError('Maximal 30 Zellen je Etappe oder None für den vollständigen Durchlauf.')
     pending = pending_cells(store, dataset)
     total = len(dataset['institutions']) * (dataset['config']['end'] - dataset['config']['start'] + 1)
     initial = total - len(pending)
     completed = 0
     reason = None
-    for inst, year in pending[:int(max_cells)]:
+    selected=pending if max_cells is None else pending[:int(max_cells)]
+    for inst, year in selected:
         if started: started(inst['name'],year)
         try:
             payload = get_slice(api, dataset['config'], inst['id'], year)
