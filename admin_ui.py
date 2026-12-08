@@ -1,4 +1,4 @@
-"""Simple collection UI; access must be restricted by the hosting platform."""
+"""Simple collection UI with bounded, explicitly initiated requests."""
 import os
 import streamlit as st
 import pandas as pd
@@ -19,11 +19,6 @@ def secret(name):
         pass
     return os.getenv(name,'')
 
-def collection_enabled():
-    # Explicit deployment-owner assertion, not an independent authentication mechanism.
-    # Set ONLY after making the hosted app private.
-    return secret('ESM_PRIVATE_APP').strip().lower()=='true'
-
 def report(api):
     st.caption(f'HTTP-Anfragen in dieser Etappe: {api.calls}')
     if api.cost_reported:
@@ -32,9 +27,6 @@ def report(api):
 def render_admin():
     st.header('Datenerhebung')
     st.write('Wähle Fachgebiet, Region und Zeitraum. ESM verwendet das internationale CWTS-Leiden-Verzeichnis und fasst Universitäten mit ihren zugeordneten Einrichtungen zusammen. Anschliessend werden Publikationszahlen und Review-Titel pro Universität und Jahr aus OpenAlex erhoben und dauerhaft gespeichert.')
-    if not collection_enabled():
-        st.info('Datenerhebung noch nicht freigegeben. App in Streamlit auf privat stellen (Settings → Sharing) und danach ESM_PRIVATE_APP = true in den Secrets ergänzen. Kein separates Admin-Passwort nötig.')
-        return
     key=secret('OPENALEX_API_KEY'); dsn=secret('ESM_DATABASE_URL')
     if not key or not dsn:
         st.error('Für die Datenerhebung müssen OPENALEX_API_KEY und ESM_DATABASE_URL in den Secrets hinterlegt sein.')
@@ -61,7 +53,6 @@ def render_admin():
         create=st.form_submit_button('Vergleich vorbereiten',type='primary')
     if create:
         try:
-            if not collection_enabled(): return
             if int(start)>int(end) or not snapshot.strip(): raise ValueError('Zeitraum und Datenversion prüfen.')
             with st.status('Vergleich wird vorbereitet …',expanded=True) as progress:
                 with collection_lock():
@@ -143,7 +134,6 @@ def render_admin():
         seconds=st.number_input('Max. Dauer pro Etappe (Sekunden)',30,600,180,step=30)
     st.caption(f'Pro Klick höchstens {cells} Einheiten, {budget} HTTP-Anfragen und ca. {seconds} Sekunden. OpenAlex kann Kosten berechnen. Keine automatischen Folgeabrufe.')
     if st.button('Datenerhebung starten' if done==0 else 'Datenerhebung fortsetzen',type='primary'):
-        if not collection_enabled(): return
         api=None; status=st.empty()
         try:
             with collection_lock():
