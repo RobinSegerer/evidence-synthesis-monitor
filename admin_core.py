@@ -48,7 +48,7 @@ def collection_lock():
     finally:
         _collection_lock.release()
 
-def run_batch(store, api, dataset, max_cells, progress=None):
+def run_batch(store, api, dataset, max_cells, progress=None, started=None):
     if not 1 <= int(max_cells) <= 30:
         raise ValueError('Maximal 30 Zellen je Etappe.')
     pending = pending_cells(store, dataset)
@@ -57,6 +57,7 @@ def run_batch(store, api, dataset, max_cells, progress=None):
     completed = 0
     reason = None
     for inst, year in pending[:int(max_cells)]:
+        if started: started(inst['name'],year)
         try:
             payload = get_slice(api, dataset['config'], inst['id'], year)
         except CollectionLimit as e:
