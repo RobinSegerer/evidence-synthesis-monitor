@@ -4,7 +4,7 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from storage import Store
-from analysis import prepare,aggregate,normalized,fit_nb,LABELS,METRICS
+from analysis import prepare,aggregate,normalized,fit_nb,METRICS
 from admin_ui import render_admin, secret
 from affiliations import FOCUS, focus_label
 st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
@@ -33,6 +33,8 @@ DISPLAY = {
     'field':'Field', 'overlap_pct':'Overlap between SR and MA labels (%)',
     'discordance_pct':'Directional discordance (%)', 'institution':'OpenAlex institution ID',
     'sr_among_ma_low':'Lower Wilson limit (%)','sr_among_ma_high':'Upper Wilson limit (%)',
+    'first':'First authorship count','corresponding':'Corresponding authorship count',
+    'corresponding_reported':'Corresponding authorship reported','oa_known':'Open access status known','oa':'Open access count','title':'Title','doi':'DOI',
 }
 METRIC_NAMES = {
     'sr':'Systematic reviews (SR label)', 'ma':'Meta-analyses (MA label)',
@@ -76,7 +78,7 @@ def chart_editor(fig, chart_id, title, x_label, y_label, legend_label='Country (
         angle = c.selectbox('Rotate x-axis tick labels',[0,-30,-45,-90],key=key+'angle')
         a,b = st.columns(2)
         pos = a.selectbox('Legend position',['Right','Below','Above'],key=key+'position')
-        b.caption('Download PNG or SVG using the camera icon above each chart.')
+        b.caption('Image export settings are available below.')
         edit = st.checkbox('Edit titles and annotations directly in the chart',False,key=key+'edit')
         if edit:
             st.caption('Direct edits are temporary. Use the settings above for reproducible exports.')
@@ -118,7 +120,7 @@ def chart_editor(fig, chart_id, title, x_label, y_label, legend_label='Country (
         for trace in fig.data:
             if trace.name=='NB2 expected count': trace.line.color='#f2f2f2'
     fmt = st.radio('Download image format', ['png','svg'], format_func=str.upper, horizontal=True, key=key+'format_v2')
-    st.caption('Use the camera icon in the chart toolbar to download the image at 2× resolution.')
+    st.caption('Click the camera icon in the chart toolbar to download the selected image format at 2× resolution.')
     st.plotly_chart(fig,use_container_width=True,key=key+'plot',theme=None,
         config={'displaylogo':False,'displayModeBar':True,'scrollZoom':True,'editable':edit,
                 'toImageButtonOptions':{'format':fmt,'filename':chart_id,'scale':2}})
@@ -193,13 +195,13 @@ c1,c2,c3,c4=st.columns(4)
 c1.metric('Institutions',len(visible)); c2.metric('Publication counts (full counting)',f'{visible.n.sum():,}'); c3.metric('SR label',f'{100*visible.sr.sum()/visible.n.sum():.2f}%'); c4.metric('MA label',f'{100*visible.ma.sum()/visible.n.sum():.2f}%')
 tabs=st.tabs(['SR–MA gap','Benchmarking','Trends over time','Subfields','Additional indicators','Field comparison','Data & export'])
 with tabs[0]:
-    st.subheader('Systematic Reviews und Meta-Analysisn: Überschneidung und Diskrepanz')
+    st.subheader('Systematic reviews and meta-analyses: overlap and gap')
     st.markdown('Classification is based on **title labels**, not evidence of systematic methodology. A meta-analysis may have been conducted systematically without stating this in its title.')
     z=visible[visible.institution.isin(selected)] if selected else visible
     cols=['sr_only','both','ma_only','other']; long=z.melt(id_vars=['name','n'],value_vars=cols,var_name='category',value_name='count'); long['share']=100*long['count']/long.n; long['category']=long.category.map(METRIC_NAMES)
     chart_editor(px.bar(long,x='share',y='name',color='category',orientation='h',labels=DISPLAY,hover_data=['count'],category_orders={'category':[METRIC_NAMES[m] for m in cols]}),'categories','Evidence syntheses by title category',DISPLAY['share'],DISPLAY['name'],'Title category',numeric_axes=('x',))
     srma_fig=px.scatter(visible,x='sr_pct',y='ma_pct',color='country',size='n',hover_name='name',hover_data=['both','sr_only','ma_only'],labels=DISPLAY).add_shape(type='line',x0=0,y0=0,x1=max(visible.sr_pct.max(),visible.ma_pct.max()),y1=max(visible.sr_pct.max(),visible.ma_pct.max()),line=dict(dash='dash',color='gray'))
-    chart_editor(label_focus(srma_fig,visible,'sr_pct','ma_pct'),'sr_ma','Systematic Reviews und Meta-Analysisn im Vergleich',DISPLAY['sr_pct'],DISPLAY['ma_pct'])
+    chart_editor(label_focus(srma_fig,visible,'sr_pct','ma_pct'),'sr_ma','Systematic reviews and meta-analyses compared',DISPLAY['sr_pct'],DISPLAY['ma_pct'])
     st.subheader('Field- and year-adjusted gap')
     choice=st.radio('Gap measure',['adjusted_gap_pp','norm_gap','ma_minus_sr_pp'],format_func={'adjusted_gap_pp':'Observed minus expected MA–SR gap (percentage points)','norm_gap':'O/E(MA) minus O/E(SR)','ma_minus_sr_pp':'Unadjusted MA–SR gap (percentage points)'}.get,horizontal=False)
     zz=z.sort_values(choice); chart_editor(px.bar(zz,x=choice,y='name',color='country',orientation='h',labels=DISPLAY,hover_data=['sr','ma','exp_sr','exp_ma','oe_sr','oe_ma']).add_vline(x=0,line_dash='dash'),'gap_'+choice,'Gap between MA and SR labels',display_label(choice),'Institution',numeric_axes=('x',))
@@ -215,7 +217,7 @@ with tabs[1]:
             fig.add_trace(go.Scatter(x=g.n,y=g[metric],mode='markers+text',text=g.label,textposition='top center',name=country,customdata=g[['name','oe','mid_quantile']],hovertemplate='%{customdata[0]}<br>Publications %{x}<br>Count %{y}<br>O/E %{customdata[1]:.2f}<br>Quantile score %{customdata[2]:.2f}<extra></extra>'))
         fig.update_layout(xaxis_type='log',xaxis_title='Publication count (log scale)',yaxis_title=display_label(metric)); chart_editor(fig,'nb_'+metric,'Negative binomial benchmark: '+METRIC_NAMES[metric],'Publication count (log scale)',display_label(metric),'',model=True)
         st.write(f"Elasticity β = {stats['slope']:.3f} (95% CI {stats['slope_low']:.3f}–{stats['slope_high']:.3f}); Test β=1: p={stats['p_proportional']:.3g}; α={stats['alpha']:.3f}")
-        st.caption('MLE-NB2; bedingte Vorhersageintervalle ohne Parameterschätzunsicherheit. Mid-Quantile score deskriptiv; kein formaler Ausreissertest.')
+        st.caption('MLE-NB2; conditional prediction intervals exclude parameter uncertainty. Mid-quantile scores are descriptive, not formal outlier tests.')
         st.dataframe(readable_table(ss[['name','n',metric,'expected','oe','mid_quantile','prediction_low','prediction_high']].sort_values('mid_quantile').round(3)),hide_index=True)
     except Exception as e: st.info(f'Model unavailable ({type(e).__name__}); descriptive analysis remains available.')
     st.subheader('Subfield- and year-normalized O/E ratios')
@@ -235,12 +237,12 @@ with tabs[3]:
     sf=aggregate(frame,['subfield']); st.dataframe(readable_table(sf.round(3)),hide_index=True); chart_editor(px.scatter(sf,x='sr_pct',y='ma_pct',size='n',hover_name='subfield',labels=DISPLAY),'subfields','Comparison of OpenAlex subfields',DISPLAY['sr_pct'],DISPLAY['ma_pct'],'')
     st.caption('Subfield ID from OpenAlex (primary_topic). Expected counts are calculated by subfield and publication year.')
 with tabs[4]:
-    st.subheader('SR-Label unter Meta-Analysisn')
+    st.subheader('SR labels among meta-analyses')
     zz=visible[visible.ma>=5].copy(); zz['label']=zz.name+' (n='+zz.ma.astype(str)+')'; zz['lo']=zz.sr_among_ma_pct-zz.sr_among_ma_low; zz['hi']=zz.sr_among_ma_high-zz.sr_among_ma_pct
-    chart_editor(px.scatter(zz,x='sr_among_ma_pct',y='label',error_x='hi',error_x_minus='lo',color='country',range_x=[0,100],labels=DISPLAY),'sr_within_ma','Anteil der Meta-Analysisn mit SR-Label (95%-Wilson-Intervalle)',DISPLAY['sr_among_ma_pct'],DISPLAY['label'],numeric_axes=('x',))
+    chart_editor(px.scatter(zz,x='sr_among_ma_pct',y='label',error_x='hi',error_x_minus='lo',color='country',range_x=[0,100],labels=DISPLAY),'sr_within_ma','Share of meta-analyses with an SR label (95% Wilson intervals)',DISPLAY['sr_among_ma_pct'],DISPLAY['label'],numeric_axes=('x',))
     st.caption('Wilson intervals; n≥5. Not a measure of methodological quality; publications are not independent because of collaborations.')
     if not works.empty:
-        w=works[works.institution.isin(visible.institution)].copy(); lead=w.groupby(['name']).agg(n=('id','size'),first=('first','sum'),corresponding=('corresponding','sum'),corresponding_reported=('corresponding_reported','sum'),oa_known=('oa','count'),oa=('oa','sum')).reset_index(); st.dataframe(lead,hide_index=True); st.caption('First and corresponding authorship: recorded metadata may not cover all authors.')
+        w=works[works.institution.isin(visible.institution)].copy(); lead=w.groupby(['name']).agg(n=('id','size'),first=('first','sum'),corresponding=('corresponding','sum'),corresponding_reported=('corresponding_reported','sum'),oa_known=('oa','count'),oa=('oa','sum')).reset_index(); st.dataframe(readable_table(lead),hide_index=True); st.caption('First and corresponding authorship: recorded metadata may not cover all authors.')
 with tabs[5]:
     st.subheader('Direct field comparison across the same institutions')
     def comparable(d):
@@ -249,9 +251,9 @@ with tabs[5]:
     others=[d for d in datasets if comparable(d)]
     if not others: st.info('No other dataset has identical query parameters.')
     else:
-        otherid=st.selectbox('Vergleichsdatensatz',[d['id'] for d in others],format_func=names.get)
+        otherid=st.selectbox('Comparison dataset',[d['id'] for d in others],format_func=names.get)
         otherds=next(d for d in others if d['id']==otherid); otherframe,_,oq=prepare(otherds,store.slices(otherid),minimum)
-        if (oq['missing'] or quality['missing']) and not allow_partial: st.warning('Vergleichsdatensatz unvollständig.')
+        if (oq['missing'] or quality['missing']) and not allow_partial: st.warning('Comparison dataset is incomplete.')
         else:
             common=set(frame.institution)&set(otherframe.institution)
             if not common: st.info('No common institutions meet the minimum publication count.')
@@ -265,6 +267,6 @@ with tabs[5]:
                 st.download_button('Field comparison CSV',compare.to_csv(index=False).encode('utf-8-sig'),file_name='field_comparison.csv')
 with tabs[6]:
     st.json(dict(dataset=dataset['id'],config=cfg,quality=quality)); st.dataframe(readable_table(visible),hide_index=True)
-    for title,df in [('Institutions and scores',a),('Subfield-year cells',frame),('Identified titles',works)]:
-        st.download_button(title+' (CSV)',df.to_csv(index=False).encode('utf-8-sig'),file_name=f'{dataset["id"]}_{title.split()[0]}.csv',mime='text/csv')
-    if not works.empty: st.dataframe(works[['name','year','title','doi','sr','ma','both']].head(2000),hide_index=True)
+    for title,filename,df in [('Institutions and scores','Institutionen',a),('Subfield-year cells','Subfield-Jahr-Zellen',frame),('Identified titles','Erkannte',works)]:
+        st.download_button(title+' (CSV)',df.to_csv(index=False).encode('utf-8-sig'),file_name=f'{dataset["id"]}_{filename}.csv',mime='text/csv')
+    if not works.empty: st.dataframe(readable_table(works[['name','year','title','doi','sr','ma','both']].head(2000)),hide_index=True)
