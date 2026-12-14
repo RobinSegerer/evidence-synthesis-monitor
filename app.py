@@ -12,7 +12,7 @@ st.set_page_config(page_title='Evidence Synthesis Monitor',layout='wide')
 # Presentation settings are session-local; no database writes or API calls.
 FIELD_NAMES = {27: 'Medizin', 32: 'Psychologie'}
 def field_name(i):
-    return FIELD_NAMES.get(str(i), FIELD_NAMES.get(int(i), f'OpenAlex-Fachgebiet {i}')) if str(i).isdigit() else str(i)
+    return FIELD_NAMES.get(int(i), f'OpenAlex-Fachgebiet {i}') if str(i).isdigit() else str(i)
 
 DISPLAY = {
     'name':'Institution', 'country':'Land (ISO-Code)', 'n':'Publikationszuordnungen',
@@ -52,8 +52,11 @@ def display_label(k):
 def readable_table(df):
     return df.rename(columns=DISPLAY)
 
+@st.fragment
 def chart_editor(fig, chart_id, title, x_label, y_label, legend_label='Land (ISO-Code)',
                  numeric_axes=('x','y'), model=False):
+    # Fragment reruns must start from an unmodified figure and never reload stored data.
+    fig = go.Figure(fig)
     key = 'chart_' + str(dataset['id']) + '_' + chart_id + '_'
     with st.expander('Diagramm gestalten · '+title):
         title_text = st.text_input('Diagrammtitel', title, key=key+'title')
